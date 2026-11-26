@@ -10,6 +10,9 @@ st.set_page_config(
     page_icon="",
     layout="wide",
 )
+if st.button("Clear Cache"):
+    st.cache_data.clear()
+    st.rerun()
 
 st.markdown(
     """
@@ -489,23 +492,7 @@ if not reference_dictionary:
 
 with st.spinner("Cleaning and matching cargo references..."):
     data = prepare_data(trades, reference_dictionary)
-    debug = data.loc[
-    data["CARGO#/TRADEID"].str.contains(
-        "SMT UK 01-27 - 01",
-        case=False,
-        na=False
-    )
-]
-
-st.write(debug[
-    [
-        "CARGO#/TRADEID",
-        "TYPE",
-        "TRADESNEW CONTRACT",
-        "PRODUCT",
-        "VOLUME"
-    ]
-])
+    
 
 # ============================================================
 # MAIN CONTROLS
