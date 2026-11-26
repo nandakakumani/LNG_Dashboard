@@ -241,6 +241,11 @@ def classify_products(product_series, exposure_type):
 
 def normalise_display_products(product_series, section_series):
     display_product = product_series.fillna("").astype(str).str.strip()
+    # Convert MED display to ATL
+    display_product.loc[
+        display_product.str.upper().eq("MED")
+    ] = "ATL"
+    
     eugas_mask = section_series.eq("EUGAS")
 
     display_product.loc[eugas_mask] = (
