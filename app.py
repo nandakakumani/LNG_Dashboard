@@ -201,10 +201,10 @@ def classify_products(product_series, exposure_type):
 
     if exposure_type == "CARGO":
         section.loc[product_keys.eq("NWE")] = "NWE"
-        section.loc[product_keys.eq("MED")] = "MED"
+        section.loc[product_keys.eq("MED")] = "ATL"
         section.loc[product_keys.eq("INDIA")] = "India"
         section.loc[product_keys.eq("JKTC")] = "JKTC"
-        section_order = ["NWE", "MED", "India", "JKTC"]
+        section_order = ["NWE", "ATL", "India", "JKTC"]
     else:
         hh_mask = (
             product_keys.eq("HH")
