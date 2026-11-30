@@ -2,14 +2,15 @@ import streamlit as st
 import pandas as pd
 from io import BytesIO
 
+
 # ============================================================
 # PAGE CONFIGURATION
 # ============================================================
 st.set_page_config(
     page_title="SEFE LNG Exposure Dashboard",
-    page_icon="",
     layout="wide",
 )
+
 if st.button("Clear Cache"):
     st.cache_data.clear()
     st.rerun()
@@ -25,6 +26,7 @@ st.markdown(
 )
 
 st.title("SEFE LNG Exposure Dashboard")
+
 uploaded_file = st.file_uploader(
     "Upload Master Dashboard",
     type=["xlsx", "xlsm"],
@@ -33,6 +35,77 @@ uploaded_file = st.file_uploader(
 if uploaded_file is None:
     st.info("Upload the Master Dashboard to generate the exposure table.")
     st.stop()
+
+
+# ============================================================
+# DISPLAY LABELS AND WORKBOOK COLUMNS
+# ============================================================
+# Keys are the workbook values. Values are the labels users see.
+EXPOSURE_LABELS = {
+    "CARGO": "LNG",
+    "PHYSICAL": "Index",
+    "FINANCIAL": "Financial",
+}
+
+REQUIRED_COLUMNS = [
+    "FIRM",
+    "TYPE",
+    "CONTRACT",
+    "CARGO#/TRADEID",
+    "PRODUCT",
+    "VOLUME",
+    "EXPOSURE DATE",
+    "IFRS YEAR",
+]
+
+YEAR_MISMATCH_COLUMNS = [
+    "CARGO#/TRADEID",
+    "TRADESNEW CONTRACT",
+    "MATCHED CONTRACT",
+    "TYPE",
+    "PRODUCT",
+    "EXPOSURE DATE",
+    "EXPOSURE DATE YEAR",
+    "IFRS YEAR",
+    "VOLUME_TBTU",
+]
+
+UNMATCHED_COLUMNS = [
+    "CARGO#/TRADEID",
+    "TRADESNEW CONTRACT",
+    "TYPE",
+    "PRODUCT",
+    "EXPOSURE DATE",
+    "EXPOSURE DATE YEAR",
+    "IFRS YEAR",
+    "VOLUME_TBTU",
+]
+
+UNCLASSIFIED_COLUMNS = [
+    "PRODUCT",
+    "CARGO#/TRADEID",
+    "MATCHED CONTRACT",
+    "TYPE",
+    "IFRS YEAR",
+    "EXPOSURE DATE",
+    "EXPOSURE DATE YEAR",
+    "VOLUME_TBTU",
+]
+
+
+def display_exposure_types(frame):
+    """Relabel exposure types on a copy for display or export."""
+    result = frame.copy()
+
+    if "TYPE" in result.columns:
+        result["TYPE"] = (
+            result["TYPE"]
+            .map(EXPOSURE_LABELS)
+            .fillna(result["TYPE"])
+        )
+
+    return result
+
 
 # ============================================================
 # TEXT CLEANING
@@ -50,6 +123,7 @@ def clean_text_series(series):
 def clean_text(value):
     if pd.isna(value):
         return ""
+
     return " ".join(str(value).strip().upper().split())
 
 
@@ -63,16 +137,7 @@ def read_workbook(file_bytes):
         sheet_name="TRADESNEW",
         header=6,
         engine="openpyxl",
-        usecols=[
-            "FIRM",
-            "TYPE",
-            "CONTRACT",
-            "CARGO#/TRADEID",
-            "PRODUCT",
-            "VOLUME",
-            "EXPOSURE DATE",
-            "IFRS YEAR",
-        ],
+        usecols=REQUIRED_COLUMNS,
     )
 
     cargo_refs = pd.read_excel(
@@ -97,10 +162,12 @@ def build_reference_mapping(cargo_refs):
             continue
 
         contract = row.iloc[1]
+
         if pd.isna(contract):
             continue
 
         contract = str(contract).strip()
+
         if not contract or clean_text(contract) == "CONTRACT":
             continue
 
@@ -116,6 +183,7 @@ def build_reference_mapping(cargo_refs):
             )
 
     mapping = pd.DataFrame(mapping_rows)
+
     if mapping.empty:
         return {}
 
@@ -125,10 +193,7 @@ def build_reference_mapping(cargo_refs):
     )
 
     return dict(
-        zip(
-            mapping["REFERENCE_KEY"],
-            mapping["MATCHED CONTRACT"],
-        )
+        zip(mapping["REFERENCE_KEY"], mapping["MATCHED CONTRACT"])
     )
 
 
@@ -161,6 +226,7 @@ def prepare_data(trades, reference_dictionary):
     data["TRADESNEW CONTRACT"] = (
         data["CONTRACT"].fillna("").astype(str).str.strip()
     )
+
     data["VOLUME"] = pd.to_numeric(data["VOLUME"], errors="coerce")
     data["EXPOSURE DATE"] = pd.to_datetime(
         data["EXPOSURE DATE"],
@@ -169,7 +235,7 @@ def prepare_data(trades, reference_dictionary):
     data["IFRS YEAR"] = pd.to_numeric(data["IFRS YEAR"], errors="coerce")
 
     data = data.loc[
-        data["TYPE"].isin(["CARGO", "PHYSICAL", "FINANCIAL"])
+        data["TYPE"].isin(EXPOSURE_LABELS)
         & data["VOLUME"].notna()
         & data["EXPOSURE DATE"].notna()
         & data["IFRS YEAR"].notna()
@@ -178,11 +244,9 @@ def prepare_data(trades, reference_dictionary):
 
     data["IFRS YEAR"] = data["IFRS YEAR"].astype(int)
     data["EXPOSURE DATE YEAR"] = data["EXPOSURE DATE"].dt.year.astype(int)
-    data["YEAR MISMATCH"] = (
-        data["EXPOSURE DATE YEAR"] != data["IFRS YEAR"]
-    )
-
+    data["YEAR MISMATCH"] = data["EXPOSURE DATE YEAR"] != data["IFRS YEAR"]
     data["VOLUME_TBTU"] = data["VOLUME"] / 1_000_000
+
     data["MATCHED CONTRACT"] = match_contracts(
         data["CARGO#/TRADEID"],
         reference_dictionary,
@@ -237,6 +301,7 @@ def classify_products(product_series, exposure_type):
             na=False,
         )
         section.loc[jkm_mask] = "JKM"
+
         section_order = ["HH", "Oil", "EUGAS", "JKM"]
 
     return section, section_order
@@ -244,13 +309,11 @@ def classify_products(product_series, exposure_type):
 
 def normalise_display_products(product_series, section_series):
     display_product = product_series.fillna("").astype(str).str.strip()
-    # Convert MED display to ATL
-    display_product.loc[
-        display_product.str.upper().eq("MED")
-    ] = "ATL"
-    
-    eugas_mask = section_series.eq("EUGAS")
 
+    # Keep MED as the section and show ATL as the product.
+    display_product.loc[display_product.str.upper().eq("MED")] = "ATL"
+
+    eugas_mask = section_series.eq("EUGAS")
     display_product.loc[eugas_mask] = (
         display_product.loc[eugas_mask]
         .str.extract(r"^([A-Za-z]+)", expand=False)
@@ -267,66 +330,50 @@ def normalise_display_products(product_series, section_series):
 def format_number(value):
     if pd.isna(value) or abs(value) < 0.00001:
         return "-"
+
     if value < 0:
         return f"({abs(value):,.2f})"
+
     return f"{value:,.2f}"
 
 
 # ============================================================
 # BUILD EXPOSURE TABLE
 # ============================================================
-def build_exposure_table(
-    filtered_data,
-    section_order,
-    selected_year,
-):
+def build_exposure_table(filtered_data, section_order, selected_year):
     """
-    All Years view:
-        Columns are IFRS years.
+    All Years: columns are IFRS years.
 
-    Individual IFRS year view:
-        Rows are filtered by IFRS YEAR, but columns are the actual
-        month and year from EXPOSURE DATE. This means IFRS 2027 can
-        show columns such as Dec-26, Jan-27, and Jan-28 when those
-        exposure dates exist in the selected IFRS year.
+    Individual IFRS year: rows are filtered by IFRS year, while
+    columns show the actual month and year of each exposure date.
     """
     table_data = filtered_data.copy()
 
     if selected_year == "All Years":
-        source_columns = sorted(
-            table_data["IFRS YEAR"]
-            .dropna()
-            .astype(int)
-            .unique()
-            .tolist()
-        )
         column_field = "IFRS YEAR"
-        display_column_map = {
-            year: str(year) for year in source_columns
-        }
+        source_columns = sorted(
+            table_data[column_field].dropna().astype(int).unique().tolist()
+        )
+        display_column_map = {year: str(year) for year in source_columns}
     else:
-        selected_year_number = int(selected_year)
         table_data = table_data.loc[
-            table_data["IFRS YEAR"] == selected_year_number
+            table_data["IFRS YEAR"].eq(int(selected_year))
         ].copy()
 
-        # Keep the complete exposure month and year, not just month number.
         table_data["EXPOSURE MONTH"] = (
             table_data["EXPOSURE DATE"].dt.to_period("M").dt.to_timestamp()
         )
 
-        # Only display actual exposure months found for the selected IFRS year.
-        # The columns are sorted chronologically and may fall outside that year.
-        source_columns = sorted(
-            table_data["EXPOSURE MONTH"]
+        column_field = "EXPOSURE MONTH"
+        source_columns = (
+            table_data[column_field]
             .dropna()
-            .unique()
+            .drop_duplicates()
+            .sort_values()
             .tolist()
         )
-        column_field = "EXPOSURE MONTH"
         display_column_map = {
-            month: pd.Timestamp(month).strftime("%b-%y")
-            for month in source_columns
+            month: month.strftime("%b-%y") for month in source_columns
         }
 
     detail = pd.pivot_table(
@@ -337,18 +384,14 @@ def build_exposure_table(
         aggfunc="sum",
         fill_value=0,
     )
-    detail = detail.reindex(
-        columns=source_columns,
-        fill_value=0,
-    ).reset_index()
+    detail = detail.reindex(columns=source_columns, fill_value=0).reset_index()
 
     output_rows = []
     subtotal_row_indexes = []
 
     for section_name in section_order:
-        section_data = detail.loc[
-            detail["SECTION"] == section_name
-        ].copy()
+        section_data = detail.loc[detail["SECTION"].eq(section_name)].copy()
+
         if section_data.empty:
             continue
 
@@ -362,8 +405,10 @@ def build_exposure_table(
                 "Contract": row["MATCHED CONTRACT"],
                 "Product": row["DISPLAY PRODUCT"],
             }
+
             for source_column in source_columns:
                 output_row[display_column_map[source_column]] = row[source_column]
+
             output_rows.append(output_row)
 
         subtotal_row = {
@@ -371,28 +416,34 @@ def build_exposure_table(
             "Contract": f"{section_name} TOTAL",
             "Product": "",
         }
+
         for source_column in source_columns:
             subtotal_row[display_column_map[source_column]] = (
                 section_data[source_column].sum()
             )
+
         subtotal_row_indexes.append(len(output_rows))
         output_rows.append(subtotal_row)
 
-    output = pd.DataFrame(output_rows)
-    value_columns = [
-        display_column_map[column] for column in source_columns
-    ]
+    value_columns = [display_column_map[column] for column in source_columns]
+    output = pd.DataFrame(
+        output_rows,
+        columns=["Section", "Contract", "Product"] + value_columns,
+    )
+
     return output, value_columns, subtotal_row_indexes
+
+
 # ============================================================
 # TABLE STYLING
 # ============================================================
 def style_table(numeric_df, display_df, subtotal_rows, value_columns):
     def apply_row_style(row):
         styles = []
+        is_subtotal = row.name in subtotal_rows
 
         for column in display_df.columns:
             cell_style = "text-align: center; vertical-align: middle;"
-            is_subtotal = row.name in subtotal_rows
             is_negative_number = (
                 column in value_columns
                 and pd.notna(numeric_df.loc[row.name, column])
@@ -407,9 +458,7 @@ def style_table(numeric_df, display_df, subtotal_rows, value_columns):
                     "border-bottom: 1px solid #64748b;"
                 )
                 cell_style += (
-                    "color: #ff4b4b;"
-                    if is_negative_number
-                    else "color: white;"
+                    "color: #ff4b4b;" if is_negative_number else "color: white;"
                 )
             elif is_negative_number:
                 cell_style += "color: #dc2626; font-weight: 600;"
@@ -419,7 +468,8 @@ def style_table(numeric_df, display_df, subtotal_rows, value_columns):
         return styles
 
     styled = display_df.style.apply(apply_row_style, axis=1)
-    styled = styled.set_table_styles(
+
+    return styled.set_table_styles(
         [
             {
                 "selector": "thead th",
@@ -446,8 +496,6 @@ def style_table(numeric_df, display_df, subtotal_rows, value_columns):
         ]
     )
 
-    return styled
-
 
 # ============================================================
 # LOAD AND VALIDATE WORKBOOK
@@ -462,18 +510,9 @@ except Exception as error:
     st.stop()
 
 trades.columns = [str(column).strip() for column in trades.columns]
-required_columns = [
-    "FIRM",
-    "TYPE",
-    "CONTRACT",
-    "CARGO#/TRADEID",
-    "PRODUCT",
-    "VOLUME",
-    "EXPOSURE DATE",
-    "IFRS YEAR",
-]
+
 missing_columns = [
-    column for column in required_columns if column not in trades.columns
+    column for column in REQUIRED_COLUMNS if column not in trades.columns
 ]
 
 if missing_columns:
@@ -483,29 +522,30 @@ if missing_columns:
     st.stop()
 
 reference_dictionary = build_reference_mapping(cargo_refs)
+
 if not reference_dictionary:
-    st.error(
-        "No cargo references could be read from the "
-        "'All cargo refs' worksheet."
-    )
+    st.error("No references could be read from the 'All cargo refs' worksheet.")
     st.stop()
 
-with st.spinner("Cleaning and matching cargo references..."):
+with st.spinner("Cleaning data and matching references..."):
     data = prepare_data(trades, reference_dictionary)
-    
+
 
 # ============================================================
 # MAIN CONTROLS
 # ============================================================
 control1, control2 = st.columns([1.2, 1])
+
 with control1:
     selected_type = st.radio(
         "Exposure Type",
-        options=["CARGO", "PHYSICAL", "FINANCIAL"],
+        options=list(EXPOSURE_LABELS),
+        format_func=EXPOSURE_LABELS.__getitem__,
         horizontal=True,
     )
 
-# The dashboard is always controlled by IFRS YEAR.
+selected_type_label = EXPOSURE_LABELS[selected_type]
+
 available_years = sorted(
     data["IFRS YEAR"].dropna().astype(int).unique().tolist()
 )
@@ -528,6 +568,7 @@ search = st.text_input(
     placeholder="Enter search text",
 )
 
+
 # ============================================================
 # YEAR MISMATCH CHECK
 # ============================================================
@@ -546,45 +587,31 @@ if not year_mismatches.empty:
     )
 
     with st.expander("View exposure year mismatches"):
+        mismatch_display = year_mismatches[YEAR_MISMATCH_COLUMNS].sort_values(
+            by=["IFRS YEAR", "EXPOSURE DATE", "CARGO#/TRADEID"]
+        )
         st.dataframe(
-            year_mismatches[
-                [
-                    "CARGO#/TRADEID",
-                    "TRADESNEW CONTRACT",
-                    "MATCHED CONTRACT",
-                    "TYPE",
-                    "PRODUCT",
-                    "EXPOSURE DATE",
-                    "EXPOSURE DATE YEAR",
-                    "IFRS YEAR",
-                    "VOLUME_TBTU",
-                ]
-            ].sort_values(
-                by=["IFRS YEAR", "EXPOSURE DATE", "CARGO#/TRADEID"]
-            ),
+            display_exposure_types(mismatch_display),
             use_container_width=True,
             hide_index=True,
         )
 
+
 # ============================================================
 # FILTER BY TYPE AND IFRS YEAR
 # ============================================================
-filtered_before_contracts = data.loc[
-    data["TYPE"] == selected_type
-].copy()
+filtered_before_contracts = data.loc[data["TYPE"].eq(selected_type)].copy()
 
 if selected_year != "All Years":
     filtered_before_contracts = filtered_before_contracts.loc[
-        filtered_before_contracts["IFRS YEAR"] == int(selected_year)
+        filtered_before_contracts["IFRS YEAR"].eq(int(selected_year))
     ].copy()
+
 
 # ============================================================
 # CLASSIFY AND NORMALISE PRODUCTS
 # ============================================================
-(
-    filtered_before_contracts["SECTION"],
-    section_order,
-) = classify_products(
+filtered_before_contracts["SECTION"], section_order = classify_products(
     filtered_before_contracts["PRODUCT"],
     selected_type,
 )
@@ -593,6 +620,7 @@ filtered_before_contracts["DISPLAY PRODUCT"] = normalise_display_products(
     filtered_before_contracts["PRODUCT"],
     filtered_before_contracts["SECTION"],
 )
+
 
 # ============================================================
 # CONTRACT OPTIONS AND SESSION STATE
@@ -606,29 +634,20 @@ available_contracts = sorted(
 )
 
 if not available_contracts:
-    st.warning("No contracts could be matched for this selection.")
+    st.warning(f"No contracts could be matched for this {selected_type_label} selection.")
+
     unmatched_selection = filtered_before_contracts.loc[
         filtered_before_contracts["MATCHED CONTRACT"].isna()
-    ].copy()
+    ]
 
     if not unmatched_selection.empty:
-        with st.expander("View unmatched cargo references"):
+        with st.expander("View unmatched references"):
             st.dataframe(
-                unmatched_selection[
-                    [
-                        "CARGO#/TRADEID",
-                        "TRADESNEW CONTRACT",
-                        "TYPE",
-                        "PRODUCT",
-                        "EXPOSURE DATE",
-                        "EXPOSURE DATE YEAR",
-                        "IFRS YEAR",
-                        "VOLUME_TBTU",
-                    ]
-                ],
+                display_exposure_types(unmatched_selection[UNMATCHED_COLUMNS]),
                 use_container_width=True,
                 hide_index=True,
             )
+
     st.stop()
 
 contract_context = (
@@ -677,6 +696,7 @@ filtered_after_contracts = filtered_before_contracts.loc[
     filtered_before_contracts["MATCHED CONTRACT"].isin(selected_contracts)
 ].copy()
 
+
 # ============================================================
 # PRODUCT OPTIONS AND SESSION STATE
 # ============================================================
@@ -690,12 +710,10 @@ available_products = sorted(
 )
 
 if not available_products:
-    st.warning("No classified products were found for the selected contracts.")
+    st.warning("No products were found for the selected contracts.")
     st.stop()
 
-product_context = (
-    f"{contract_context}_{'|'.join(sorted(selected_contracts))}"
-)
+product_context = f"{contract_context}_{'|'.join(sorted(selected_contracts))}"
 
 if st.session_state.get("last_product_context") != product_context:
     st.session_state["product_selection"] = available_products.copy()
@@ -736,24 +754,27 @@ filtered = filtered_after_contracts.loc[
     filtered_after_contracts["DISPLAY PRODUCT"].isin(selected_products)
 ].copy()
 
+
 # ============================================================
 # SEARCH FILTER
 # ============================================================
 if search:
     search_key = clean_text(search)
+
     contract_match = clean_text_series(
         filtered["MATCHED CONTRACT"]
     ).str.contains(search_key, regex=False, na=False)
+
     reference_match = clean_text_series(
         filtered["CARGO#/TRADEID"]
     ).str.contains(search_key, regex=False, na=False)
+
     product_match = clean_text_series(
         filtered["DISPLAY PRODUCT"]
     ).str.contains(search_key, regex=False, na=False)
 
-    filtered = filtered.loc[
-        contract_match | reference_match | product_match
-    ].copy()
+    filtered = filtered.loc[contract_match | reference_match | product_match].copy()
+
 
 # ============================================================
 # DATA QUALITY
@@ -773,36 +794,33 @@ matched = filtered.loc[
 ].copy()
 
 if matched.empty:
-    st.warning("No matched exposure records were found for the selected filters.")
+    st.warning(
+        f"No matched {selected_type_label} exposure records "
+        "were found for the selected filters."
+    )
     st.stop()
+
 
 # ============================================================
 # BUILD AND DISPLAY EXPOSURE TABLE
 # ============================================================
-(
-    exposure_table,
-    value_columns,
-    subtotal_rows,
-) = build_exposure_table(
+exposure_table, value_columns, subtotal_rows = build_exposure_table(
     matched,
     section_order,
     selected_year,
 )
 
-view_name = "All Years" if selected_year == "All Years" else str(selected_year)
-
 st.subheader(
-    f"{selected_type.title()} Exposure: {view_name} (IFRS Year basis)"
+    f"{selected_type_label} Exposure: {selected_year} (IFRS Year basis)"
 )
 
-numeric_table = exposure_table.copy()
 display_table = exposure_table.copy()
 
 for column in value_columns:
     display_table[column] = display_table[column].apply(format_number)
 
 styled_table = style_table(
-    numeric_df=numeric_table,
+    numeric_df=exposure_table,
     display_df=display_table,
     subtotal_rows=subtotal_rows,
     value_columns=value_columns,
@@ -815,57 +833,40 @@ st.dataframe(
     hide_index=True,
 )
 
+
 # ============================================================
 # DATA QUALITY WARNINGS
 # ============================================================
 if not unmatched_data.empty:
     unmatched_count = unmatched_data["CARGO#/TRADEID"].nunique()
+
     st.warning(
-        f"{unmatched_count:,} cargo references could not be matched to "
+        f"{unmatched_count:,} references could not be matched to "
         "the 'All cargo refs' worksheet."
     )
 
-    with st.expander("View unmatched cargo references"):
+    with st.expander("View unmatched references"):
         st.dataframe(
-            unmatched_data[
-                [
-                    "CARGO#/TRADEID",
-                    "TRADESNEW CONTRACT",
-                    "TYPE",
-                    "PRODUCT",
-                    "EXPOSURE DATE",
-                    "EXPOSURE DATE YEAR",
-                    "IFRS YEAR",
-                    "VOLUME_TBTU",
-                ]
-            ],
+            display_exposure_types(unmatched_data[UNMATCHED_COLUMNS]),
             use_container_width=True,
             hide_index=True,
         )
 
 if not unclassified_data.empty:
     unclassified_count = unclassified_data["PRODUCT"].nunique()
+
     st.warning(
-        f"{unclassified_count:,} products could not be assigned to a "
-        f"{selected_type} section."
+        f"{unclassified_count:,} products could not be assigned to "
+        f"a section in the {selected_type_label} view."
     )
 
     with st.expander("View unclassified products"):
         st.dataframe(
-            unclassified_data[
-                [
-                    "PRODUCT",
-                    "CARGO#/TRADEID",
-                    "MATCHED CONTRACT",
-                    "IFRS YEAR",
-                    "EXPOSURE DATE",
-                    "EXPOSURE DATE YEAR",
-                    "VOLUME_TBTU",
-                ]
-            ],
+            display_exposure_types(unclassified_data[UNCLASSIFIED_COLUMNS]),
             use_container_width=True,
             hide_index=True,
         )
+
 
 # ============================================================
 # EXCEL DOWNLOAD
@@ -891,7 +892,7 @@ with pd.ExcelWriter(output, engine="xlsxwriter") as writer:
         }
     )
     number_format = workbook.add_format(
-        {"num_format": '#,##0.00;[Red](#,##0.00)'}
+        {"num_format": '#,##0.00;#,##0.00'}
     )
     subtotal_text_format = workbook.add_format(
         {
@@ -905,7 +906,7 @@ with pd.ExcelWriter(output, engine="xlsxwriter") as writer:
             "bold": True,
             "font_color": "white",
             "bg_color": "#1F2937",
-            "num_format": '#,##0.00;[Red](#,##0.00)',
+            "num_format": '#,##0.00;#,##0.00',
         }
     )
 
@@ -950,78 +951,44 @@ with pd.ExcelWriter(output, engine="xlsxwriter") as writer:
     worksheet.freeze_panes(1, 3)
 
     if not year_mismatches.empty:
-        mismatch_export = year_mismatches[
-            [
-                "CARGO#/TRADEID",
-                "TRADESNEW CONTRACT",
-                "MATCHED CONTRACT",
-                "TYPE",
-                "PRODUCT",
-                "EXPOSURE DATE",
-                "EXPOSURE DATE YEAR",
-                "IFRS YEAR",
-                "VOLUME_TBTU",
-            ]
-        ].copy()
-        mismatch_export.to_excel(
+        display_exposure_types(
+            year_mismatches[YEAR_MISMATCH_COLUMNS]
+        ).to_excel(
             writer,
             sheet_name="Year Mismatches",
             index=False,
         )
 
     if not unmatched_data.empty:
-        unmatched_export = unmatched_data[
-            [
-                "CARGO#/TRADEID",
-                "TRADESNEW CONTRACT",
-                "TYPE",
-                "PRODUCT",
-                "EXPOSURE DATE",
-                "EXPOSURE DATE YEAR",
-                "IFRS YEAR",
-                "VOLUME_TBTU",
-            ]
-        ].copy()
-        unmatched_export.to_excel(
+        display_exposure_types(
+            unmatched_data[UNMATCHED_COLUMNS]
+        ).to_excel(
             writer,
             sheet_name="Unmatched References",
             index=False,
         )
 
     if not unclassified_data.empty:
-        unclassified_export = unclassified_data[
-            [
-                "PRODUCT",
-                "CARGO#/TRADEID",
-                "MATCHED CONTRACT",
-                "IFRS YEAR",
-                "EXPOSURE DATE",
-                "EXPOSURE DATE YEAR",
-                "VOLUME_TBTU",
-            ]
-        ].copy()
-        unclassified_export.to_excel(
+        display_exposure_types(
+            unclassified_data[UNCLASSIFIED_COLUMNS]
+        ).to_excel(
             writer,
             sheet_name="Unclassified Products",
             index=False,
         )
 
+
 # ============================================================
 # DOWNLOAD BUTTON
 # ============================================================
-download_year = (
-    "All_Years" if selected_year == "All Years" else str(selected_year)
-)
+download_year = "All_Years" if selected_year == "All Years" else str(selected_year)
 
 st.download_button(
-    label="Download Exposure Table",
+    label=f"Download {selected_type_label} Exposure Table",
     data=output.getvalue(),
     file_name=(
-        f"{selected_type.title()}_Contract_Exposure_"
+        f"{selected_type_label}_Contract_Exposure_"
         f"{download_year}_IFRS_Year.xlsx"
     ),
-    mime=(
-        "application/vnd.openxmlformats-officedocument."
-        "spreadsheetml.sheet"
-    ),
+    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 )
