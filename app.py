@@ -1,6 +1,7 @@
 import streamlit as st
 import pandas as pd
 
+from hashlib import sha256
 from io import BytesIO
 
 
@@ -8,10 +9,8 @@ from io import BytesIO
 # PAGE CONFIGURATION
 # ============================================================
 
-st.set_page_config(
-    page_title="SEFE LNG Exposure Dashboard",
-    layout="wide",
-)
+st.set_page_config(page_title="SEFE LNG Exposure Dashboard", layout="wide")
+
 if st.button("Clear Cache"):
     st.cache_data.clear()
     st.rerun()
@@ -26,10 +25,8 @@ st.markdown(
     unsafe_allow_html=True,
 )
 st.title("SEFE LNG Exposure Dashboard")
-uploaded_file = st.file_uploader(
-    "Upload Master Dashboard",
-    type=["xlsx", "xlsm"],
-)
+
+uploaded_file = st.file_uploader("Upload Master Dashboard", type=["xlsx", "xlsm"])
 if uploaded_file is None:
     st.info("Upload the Master Dashboard to generate the exposure table.")
     st.stop()
@@ -39,23 +36,21 @@ if uploaded_file is None:
 # DISPLAY LABELS AND WORKBOOK COLUMNS
 # ============================================================
 
-# Keys are the workbook values. Values are the labels users see.
+MIN_IFRS_YEAR = 2028
+PROSPECTIVE_COLUMN_INDEX = 14  # Excel column O, zero-based.
+
 EXPOSURE_LABELS = {
     "CARGO": "LNG",
     "PHYSICAL": "Index",
     "FINANCIAL": "Financial",
 }
 
-# Exact contract names after normalising case and whitespace.
-# Add any different workbook labels from 'All cargo refs', column B.
+# Add exact aliases from 'All cargo refs', column B, if needed.
 REGAS_CONTRACTS = {
     "Dunkerque": {"DUNKERQUE", "DUNKERQUE REGAS", "REGAS DUNKERQUE"},
     "Mukran": {"MUKRAN", "MUKRAN REGAS", "REGAS MUKRAN"},
     "Hanseatic": {"HANSEATIC", "HANSEATIC REGAS", "REGAS HANSEATIC"},
 }
-
-MIN_IFRS_YEAR = 2028
-PROSPECTIVE_COLUMN_INDEX = 14  # Excel column O, zero-based.
 
 REQUIRED_COLUMNS = [
     "FIRM",
@@ -101,7 +96,6 @@ UNCLASSIFIED_COLUMNS = [
 
 
 def display_exposure_types(frame):
-    """Relabel exposure types on a copy for display or export."""
     result = frame.copy()
     if "TYPE" in result.columns:
         result["TYPE"] = result["TYPE"].map(EXPOSURE_LABELS).fillna(result["TYPE"])
@@ -112,9 +106,13 @@ def display_exposure_types(frame):
 # TEXT CLEANING
 # ============================================================
 
+
 def clean_text_series(series):
     return (
-        series.fillna("").astype(str).str.strip().str.upper()
+        series.fillna("")
+        .astype(str)
+        .str.strip()
+        .str.upper()
         .str.replace(r"\s+", " ", regex=True)
     )
 
@@ -129,6 +127,7 @@ def clean_text(value):
 # WORKBOOK READING
 # ============================================================
 
+
 @st.cache_data(show_spinner=False)
 def read_workbook(file_bytes):
     trades = pd.read_excel(
@@ -140,7 +139,6 @@ def read_workbook(file_bytes):
     if trades.shape[1] <= PROSPECTIVE_COLUMN_INDEX:
         raise ValueError("TRADESNEW does not contain column O for Prospective status.")
 
-    # Capture the Excel column by position before selecting dashboard columns.
     prospective_status = trades.iloc[:, PROSPECTIVE_COLUMN_INDEX].copy()
     trades.columns = [str(column).strip() for column in trades.columns]
     trades = trades.loc[:, trades.columns.isin(REQUIRED_COLUMNS)].copy()
@@ -159,56 +157,39 @@ def read_workbook(file_bytes):
 # CONTRACT REFERENCE MAPPING
 # ============================================================
 
+
 @st.cache_data(show_spinner=False)
 def build_reference_mapping(cargo_refs):
     mapping_rows = []
-
     for _, row in cargo_refs.iterrows():
-        if len(row) < 3:
+        if len(row) < 3 or pd.isna(row.iloc[1]):
             continue
-
-        contract = row.iloc[1]
-        if pd.isna(contract):
-            continue
-
-        contract = str(contract).strip()
+        contract = str(row.iloc[1]).strip()
         if not contract or clean_text(contract) == "CONTRACT":
             continue
 
         references = row.iloc[2:].dropna().astype(str).str.strip()
         references = references.loc[references.ne("")]
-
         for reference in references:
-            mapping_rows.append(
-                {
-                    "REFERENCE_KEY": clean_text(reference),
-                    "MATCHED CONTRACT": contract,
-                }
-            )
+            mapping_rows.append({
+                "REFERENCE_KEY": clean_text(reference),
+                "MATCHED CONTRACT": contract,
+            })
 
     mapping = pd.DataFrame(mapping_rows)
     if mapping.empty:
         return {}
-
-    mapping = mapping.drop_duplicates(
-        subset="REFERENCE_KEY",
-        keep="first",
-    )
-
-    return dict(
-        zip(mapping["REFERENCE_KEY"], mapping["MATCHED CONTRACT"])
-    )
+    mapping = mapping.drop_duplicates(subset="REFERENCE_KEY", keep="first")
+    return dict(zip(mapping["REFERENCE_KEY"], mapping["MATCHED CONTRACT"]))
 
 
 def match_contracts(reference_series, reference_dictionary):
     reference_keys = clean_text_series(reference_series)
     matched = reference_keys.map(reference_dictionary)
     candidate = reference_keys.copy()
-
     for _ in range(3):
         candidate = candidate.str.replace(r"-\d+$", "", regex=True)
         matched = matched.fillna(candidate.map(reference_dictionary))
-
     return matched
 
 
@@ -216,10 +197,10 @@ def match_contracts(reference_series, reference_dictionary):
 # DATA PREPARATION
 # ============================================================
 
+
 @st.cache_data(show_spinner=False)
 def prepare_data(trades, reference_dictionary):
     data = trades.copy()
-    data.columns = [str(column).strip() for column in data.columns]
     data["FIRM"] = clean_text_series(data["FIRM"])
     data["TYPE"] = clean_text_series(data["TYPE"])
     data["PRODUCT"] = data["PRODUCT"].fillna("").astype(str).str.strip()
@@ -229,6 +210,7 @@ def prepare_data(trades, reference_dictionary):
     data["EXPOSURE DATE"] = pd.to_datetime(data["EXPOSURE DATE"], errors="coerce")
     data["IFRS YEAR"] = pd.to_numeric(data["IFRS YEAR"], errors="coerce")
 
+    # FIRM status is still read but not used as a filter.
     data = data.loc[
         data["TYPE"].isin(EXPOSURE_LABELS)
         & data["VOLUME"].notna()
@@ -238,7 +220,7 @@ def prepare_data(trades, reference_dictionary):
     ].copy()
     data["IFRS YEAR"] = data["IFRS YEAR"].astype(int)
     data["EXPOSURE DATE YEAR"] = data["EXPOSURE DATE"].dt.year.astype(int)
-    data["YEAR MISMATCH"] = data["EXPOSURE DATE YEAR"] != data["IFRS YEAR"]
+    data["YEAR MISMATCH"] = data["EXPOSURE DATE YEAR"].ne(data["IFRS YEAR"])
     data["VOLUME_TBTU"] = data["VOLUME"] / 1_000_000
     data["MATCHED CONTRACT"] = match_contracts(data["CARGO#/TRADEID"], reference_dictionary)
     return data
@@ -248,9 +230,11 @@ def prepare_data(trades, reference_dictionary):
 # PRODUCT CLASSIFICATION
 # ============================================================
 
+
 def classify_products(product_series, exposure_type):
     product_keys = clean_text_series(product_series)
     section = pd.Series("Unclassified", index=product_series.index, dtype="object")
+
     if exposure_type == "CARGO":
         section.loc[product_keys.eq("NWE")] = "NWE"
         section.loc[product_keys.eq("MED")] = "MED"
@@ -259,16 +243,20 @@ def classify_products(product_series, exposure_type):
         section_order = ["NWE", "MED", "India", "JKTC"]
     else:
         hh_mask = (
-            product_keys.eq("HH") | product_keys.str.startswith("HH ")
+            product_keys.eq("HH")
+            | product_keys.str.startswith("HH ")
             | product_keys.str.startswith("HH_")
         )
         section.loc[hh_mask] = "HH"
         oil_mask = product_keys.str.contains(
             r"\bBFL\b|\bJCC\b|DATED BRENT|BRENT FUTURES|\bBRENT\b|\bDUBAI\b|\bDFL\b",
-            regex=True, na=False,
+            regex=True,
+            na=False,
         )
         section.loc[oil_mask] = "Oil"
-        eugas_mask = product_keys.str.contains(r"\bTTF\b|\bTHE\b|\bPEG\b|\bNBP\b|\bZTP\b", regex=True, na=False)
+        eugas_mask = product_keys.str.contains(
+            r"\bTTF\b|\bTHE\b|\bPEG\b|\bNBP\b|\bZTP\b", regex=True, na=False,
+        )
         section.loc[eugas_mask] = "EUGAS"
         jkm_mask = product_keys.str.contains(r"\bJKM\b", regex=True, na=False)
         section.loc[jkm_mask] = "JKM"
@@ -279,19 +267,21 @@ def classify_products(product_series, exposure_type):
 
 def normalise_display_products(product_series, section_series):
     display_product = product_series.fillna("").astype(str).str.strip()
-    # Keep MED as the section and show ATL as the product.
     display_product.loc[display_product.str.upper().eq("MED")] = "ATL"
     eugas_mask = section_series.eq("EUGAS")
     display_product.loc[eugas_mask] = (
-        display_product.loc[eugas_mask].str.extract(r"^([A-Za-z]+)", expand=False)
-        .fillna(display_product.loc[eugas_mask]).str.upper()
+        display_product.loc[eugas_mask]
+        .str.extract(r"^([A-Za-z]+)", expand=False)
+        .fillna(display_product.loc[eugas_mask])
+        .str.upper()
     )
     return display_product
 
 
 # ============================================================
-# NUMBER FORMATTING
+# NUMBER FORMATTING AND EXPOSURE TABLE
 # ============================================================
+
 
 def format_number(value):
     if pd.isna(value) or abs(value) < 0.00001:
@@ -301,47 +291,41 @@ def format_number(value):
     return f"{value:,.2f}"
 
 
-# ============================================================
-# BUILD EXPOSURE TABLE
-# ============================================================
-
 def build_exposure_table(filtered_data, section_order, selected_year):
-    """
-    All Years: columns are IFRS years.
-
-    Individual IFRS year: rows are filtered by IFRS year, while
-    columns show the actual month and year of each exposure date.
-    """
+    """Use IFRS years for allocation and actual exposure months for drill-down."""
     table_data = filtered_data.copy()
     if selected_year == "All Years":
         column_field = "IFRS YEAR"
-        source_columns = sorted(table_data[column_field].dropna().astype(int).unique().tolist())
+        source_columns = sorted(table_data[column_field].unique().tolist())
         display_column_map = {year: str(year) for year in source_columns}
     else:
         table_data = table_data.loc[table_data["IFRS YEAR"].eq(int(selected_year))].copy()
-        table_data["EXPOSURE MONTH"] = table_data["EXPOSURE DATE"].dt.to_period("M").dt.to_timestamp()
+        table_data["EXPOSURE MONTH"] = table_data["EXPOSURE DATE"].dt.to_period("M")
         column_field = "EXPOSURE MONTH"
-        source_columns = table_data[column_field].dropna().drop_duplicates().sort_values().tolist()
+        source_columns = sorted(table_data[column_field].unique().tolist())
         display_column_map = {month: month.strftime("%b-%y") for month in source_columns}
 
     detail = pd.pivot_table(
-        table_data, index=["SECTION", "MATCHED CONTRACT", "DISPLAY PRODUCT"],
-        columns=column_field, values="VOLUME_TBTU", aggfunc="sum", fill_value=0,
+        table_data,
+        index=["SECTION", "MATCHED CONTRACT", "DISPLAY PRODUCT"],
+        columns=column_field,
+        values="VOLUME_TBTU",
+        aggfunc="sum",
+        fill_value=0,
     )
     detail = detail.reindex(columns=source_columns, fill_value=0).reset_index()
     output_rows = []
     subtotal_row_indexes = []
+
     for section_name in section_order:
         section_data = detail.loc[detail["SECTION"].eq(section_name)].copy()
         if section_data.empty:
             continue
-
-        section_data = section_data.sort_values(
-            by=["MATCHED CONTRACT", "DISPLAY PRODUCT"]
-        )
+        section_data = section_data.sort_values(by=["MATCHED CONTRACT", "DISPLAY PRODUCT"])
         for _, row in section_data.iterrows():
             output_row = {
-                "Section": section_name, "Contract": row["MATCHED CONTRACT"],
+                "Section": section_name,
+                "Contract": row["MATCHED CONTRACT"],
                 "Product": row["DISPLAY PRODUCT"],
             }
             for source_column in source_columns:
@@ -359,9 +343,34 @@ def build_exposure_table(filtered_data, section_order, selected_year):
     return output, value_columns, subtotal_row_indexes
 
 
+def build_tourmaline_aec_breakdown(filtered_rows, selected_year):
+    """Split the signed AEC basis into implied AECO and Henry Hub volumes."""
+    contract = clean_text_series(filtered_rows["MATCHED CONTRACT"])
+    product = clean_text_series(filtered_rows["PRODUCT"])
+    is_tourmaline = contract.str.contains(r"(?<![A-Z0-9])TOURMALINE(?![A-Z0-9])", regex=True)
+    is_aec = product.str.contains(r"(?<![A-Z0-9])AEC(?![A-Z0-9])", regex=True)
+    basis_rows = filtered_rows.loc[is_tourmaline & is_aec].copy()
+    if basis_rows.empty:
+        return pd.DataFrame()
+
+    if selected_year == "All Years":
+        periods = basis_rows["IFRS YEAR"]
+    else:
+        periods = basis_rows["EXPOSURE DATE"].dt.to_period("M")
+    basis = basis_rows.groupby(periods)["VOLUME_TBTU"].sum().sort_index()
+    breakdown = pd.DataFrame({
+        "Exposure": ["AEC basis (booked)", "AECO gas (implied)", "HH gas (implied)"],
+    })
+    for period, volume in basis.items():
+        label = str(period) if selected_year == "All Years" else period.strftime("%b-%y")
+        breakdown[label] = [volume, volume, -volume]
+    return breakdown
+
+
 # ============================================================
 # TABLE STYLING
 # ============================================================
+
 
 def style_table(numeric_df, display_df, subtotal_rows, value_columns):
     def apply_row_style(row):
@@ -370,7 +379,8 @@ def style_table(numeric_df, display_df, subtotal_rows, value_columns):
         for column in display_df.columns:
             cell_style = "text-align: center; vertical-align: middle;"
             is_negative = (
-                column in value_columns and pd.notna(numeric_df.loc[row.name, column])
+                column in value_columns
+                and pd.notna(numeric_df.loc[row.name, column])
                 and numeric_df.loc[row.name, column] < 0
             )
             if is_subtotal:
@@ -386,9 +396,10 @@ def style_table(numeric_df, display_df, subtotal_rows, value_columns):
 
     return display_df.style.apply(apply_row_style, axis=1).set_table_styles([
         {"selector": "thead th", "props": [
-            ("background-color", "#111827"), ("color", "#ffffff"), ("font-weight", "700"),
-            ("text-align", "center"), ("vertical-align", "middle"),
-            ("border-bottom", "2px solid #475569"), ("padding", "10px"),
+            ("background-color", "#111827"), ("color", "#ffffff"),
+            ("font-weight", "700"), ("text-align", "center"),
+            ("vertical-align", "middle"), ("border-bottom", "2px solid #475569"),
+            ("padding", "10px"),
         ]},
         {"selector": "tbody td", "props": [
             ("text-align", "center"), ("vertical-align", "middle"), ("padding", "8px"),
@@ -410,11 +421,9 @@ except Exception as error:
     st.error(f"Failed to read DB: {error}")
     st.stop()
 
-trades.columns = [str(column).strip() for column in trades.columns]
 missing_columns = [column for column in REQUIRED_COLUMNS if column not in trades.columns]
 if missing_columns:
     st.error(f"Missing TRADESNEW columns: {missing_columns}")
-    st.write("Columns found:", trades.columns.tolist())
     st.stop()
 
 reference_dictionary = build_reference_mapping(cargo_refs)
@@ -425,7 +434,6 @@ if not reference_dictionary:
 with st.spinner("Cleaning data and matching references..."):
     data = prepare_data(trades, reference_dictionary)
 
-# Apply the cutoff to IFRS allocation, not to the physical exposure date.
 data = data.loc[data["IFRS YEAR"].ge(MIN_IFRS_YEAR)].copy()
 
 
@@ -440,28 +448,21 @@ with control1:
         format_func=EXPOSURE_LABELS.__getitem__, horizontal=True,
     )
 selected_type_label = EXPOSURE_LABELS[selected_type]
-available_years = sorted(data["IFRS YEAR"].dropna().astype(int).unique().tolist())
-year_options = ["All Years"] + available_years
+available_years = sorted(data["IFRS YEAR"].unique().tolist())
 
 with control2:
     selected_year = st.selectbox(
-        "IFRS Year View", options=year_options, index=0,
-        help=(
-            "Select an IFRS year. When you drill into a year, the columns "
-            "show every actual EXPOSURE DATE month found in that IFRS year, "
-            "including months in adjacent calendar years."
-        ),
+        "IFRS Year View", options=["All Years"] + available_years,
+        help="The drill-down shows actual exposure months, including adjacent calendar years.",
     )
     include_regas = st.toggle(
-        "Include regas (Dunkerque, Mukran, Hanseatic)",
-        value=False, key="include_regas",
+        "Include regas (Dunkerque, Mukran, Hanseatic)", value=False, key="include_regas",
     )
     include_prospective = st.toggle(
-        "Include prospective",
-        value=False,
-        key="include_prospective",
-        help="Include rows marked Prospective in column O of TRADESNEW.",
+        "Include prospective", value=False, key="include_prospective",
+        help="Include rows marked Prospective in TRADESNEW column O.",
     )
+
 search = st.text_input("Search contract, reference or product", placeholder="Enter search text")
 
 
@@ -469,20 +470,16 @@ search = st.text_input("Search contract, reference or product", placeholder="Ent
 # YEAR MISMATCH CHECK
 # ============================================================
 
-# The diagnostic remains across types and years in scope, but does not
-# export prospective rows when the prospective toggle is off.
 mismatch_mask = data["YEAR MISMATCH"]
 if not include_prospective:
     mismatch_mask = mismatch_mask & ~data["IS PROSPECTIVE"]
 year_mismatches = data.loc[mismatch_mask].copy()
 if not year_mismatches.empty:
-    mismatch_rows = len(year_mismatches)
-    mismatch_references = year_mismatches["CARGO#/TRADEID"].nunique()
     st.warning(
-        f"{mismatch_rows:,} exposure rows across {mismatch_references:,} unique references "
-        "have an EXPOSURE DATE year that differs from IFRS YEAR. The exposure remains "
-        "allocated to its IFRS YEAR, while the drill-down column shows the actual "
-        "EXPOSURE DATE month and year."
+        f"{len(year_mismatches):,} exposure rows across "
+        f"{year_mismatches['CARGO#/TRADEID'].nunique():,} unique references have an "
+        "EXPOSURE DATE year that differs from IFRS YEAR. The exposure remains allocated "
+        "to its IFRS YEAR, while the drill-down shows the actual exposure month and year."
     )
     with st.expander("View exposure year mismatches"):
         mismatch_display = year_mismatches[YEAR_MISMATCH_COLUMNS].sort_values(
@@ -492,7 +489,7 @@ if not year_mismatches.empty:
 
 
 # ============================================================
-# FILTER BY TYPE AND IFRS YEAR
+# FILTER BY TYPE, IFRS YEAR, PROSPECTIVE AND REGAS
 # ============================================================
 
 filtered_before_contracts = data.loc[data["TYPE"].eq(selected_type)].copy()
@@ -500,12 +497,6 @@ if selected_year != "All Years":
     filtered_before_contracts = filtered_before_contracts.loc[
         filtered_before_contracts["IFRS YEAR"].eq(int(selected_year))
     ].copy()
-
-
-# ============================================================
-# PROSPECTIVE AND REGAS FILTERS
-# ============================================================
-
 if not include_prospective:
     filtered_before_contracts = filtered_before_contracts.loc[
         ~filtered_before_contracts["IS PROSPECTIVE"]
@@ -516,18 +507,13 @@ regas_lookup = {
     for terminal, aliases in REGAS_CONTRACTS.items()
     for alias in aliases
 }
-
-# Prefer the mapped contract; use TRADESNEW only for unmatched rows.
 contract_for_regas = filtered_before_contracts["MATCHED CONTRACT"].fillna(
     filtered_before_contracts["TRADESNEW CONTRACT"]
 )
 regas_terminal = clean_text_series(contract_for_regas).map(regas_lookup)
 is_regas = regas_terminal.notna()
 if is_regas.any():
-    summary = ", ".join(
-        f"{terminal}: {regas_terminal.eq(terminal).sum():,}"
-        for terminal in REGAS_CONTRACTS
-    )
+    summary = ", ".join(f"{terminal}: {regas_terminal.eq(terminal).sum():,}" for terminal in REGAS_CONTRACTS)
     status = "available for selection" if include_regas else "excluded"
     st.caption(f"Regas rows {status} in this type/year: {summary}")
 else:
@@ -552,18 +538,8 @@ filtered_before_contracts["DISPLAY PRODUCT"] = normalise_display_products(
 # CONTRACT OPTIONS AND SESSION STATE
 # ============================================================
 
-available_contracts = sorted(
-    filtered_before_contracts["MATCHED CONTRACT"]
-    .dropna()
-    .astype(str)
-    .unique()
-    .tolist()
-)
-
-contract_context = (
-    f"{selected_type}_{selected_year}_IFRS_"
-    f"{uploaded_file.name}_{len(file_bytes)}"
-)
+available_contracts = sorted(filtered_before_contracts["MATCHED CONTRACT"].dropna().unique().tolist())
+contract_context = (selected_type, selected_year, uploaded_file.name, sha256(file_bytes).hexdigest())
 
 if st.session_state.get("last_contract_context") != contract_context:
     contract_selection = available_contracts.copy()
@@ -574,45 +550,35 @@ else:
     previous_options = set(st.session_state.get("previous_contract_options", []))
     previous_selection = set(st.session_state.get("saved_contract_selection", []))
     contract_selection = [
-        contract
-        for contract in available_contracts
+        contract for contract in available_contracts
         if contract in previous_selection or contract not in previous_options
     ]
 
-# Store this separately from the widget: Streamlit can reset the widget
-# when the regas toggle changes its options or temporarily hides it.
 st.session_state["previous_contract_options"] = available_contracts.copy()
 st.session_state["saved_contract_selection"] = contract_selection.copy()
 
 if not available_contracts:
     st.warning(f"No contracts could be matched for this {selected_type_label} selection.")
-    unmatched_selection = filtered_before_contracts.loc[
-        filtered_before_contracts["MATCHED CONTRACT"].isna()
-    ]
+    unmatched_selection = filtered_before_contracts.loc[filtered_before_contracts["MATCHED CONTRACT"].isna()]
     if not unmatched_selection.empty:
         with st.expander("View unmatched references"):
             st.dataframe(
                 display_exposure_types(unmatched_selection[UNMATCHED_COLUMNS]),
-                use_container_width=True,
-                hide_index=True,
+                use_container_width=True, hide_index=True,
             )
     st.stop()
 
 
 def save_contract_selection():
-    st.session_state["saved_contract_selection"] = list(
-        st.session_state["contract_selection"]
-    )
+    st.session_state["saved_contract_selection"] = list(st.session_state["contract_selection"])
 
 
 st.subheader("Contract Selection")
 contract_button1, contract_button2, _ = st.columns([1, 1, 4])
-
 with contract_button1:
     if st.button("Select all contracts", use_container_width=True):
         st.session_state["saved_contract_selection"] = available_contracts.copy()
         st.rerun()
-
 with contract_button2:
     if st.button("Clear all contracts", use_container_width=True):
         st.session_state["saved_contract_selection"] = []
@@ -620,14 +586,11 @@ with contract_button2:
 
 st.session_state["contract_selection"] = contract_selection
 selected_contracts = st.multiselect(
-    "Contracts",
-    options=available_contracts,
-    key="contract_selection",
+    "Contracts", options=available_contracts, key="contract_selection",
     placeholder="Select contracts to display",
     help="All contracts are selected by default. Remove a contract to exclude it.",
     on_change=save_contract_selection,
 )
-
 if not selected_contracts:
     st.warning("No contracts are selected. Select at least one contract.")
     st.stop()
@@ -642,51 +605,42 @@ filtered_after_contracts = filtered_before_contracts.loc[
 # ============================================================
 
 available_products = sorted(
-    filtered_after_contracts["DISPLAY PRODUCT"]
-    .dropna()
-    .astype(str)
-    .loc[lambda values: values.str.strip().ne("")]
-    .unique()
-    .tolist()
+    filtered_after_contracts["DISPLAY PRODUCT"].dropna().astype(str)
+    .loc[lambda values: values.str.strip().ne("")].unique().tolist()
 )
-
 if not available_products:
     st.warning("No products were found for the selected contracts.")
     st.stop()
 
-product_context = f"{contract_context}_{'|'.join(sorted(selected_contracts))}"
-
+product_context = (contract_context, tuple(sorted(selected_contracts)))
 if st.session_state.get("last_product_context") != product_context:
     st.session_state["product_selection"] = available_products.copy()
     st.session_state["last_product_context"] = product_context
 else:
+    previous_products = set(st.session_state.get("previous_product_options", []))
+    selected_previous = set(st.session_state.get("product_selection", []))
     st.session_state["product_selection"] = [
-        product
-        for product in st.session_state.get("product_selection", [])
-        if product in available_products
+        product for product in available_products
+        if product in selected_previous or product not in previous_products
     ]
+st.session_state["previous_product_options"] = available_products.copy()
 
 st.subheader("Product Selection")
 product_button1, product_button2, _ = st.columns([1, 1, 4])
-
 with product_button1:
     if st.button("Select all products", use_container_width=True):
         st.session_state["product_selection"] = available_products.copy()
         st.rerun()
-
 with product_button2:
     if st.button("Clear all products", use_container_width=True):
         st.session_state["product_selection"] = []
         st.rerun()
 
 selected_products = st.multiselect(
-    "Products",
-    options=available_products,
-    key="product_selection",
+    "Products", options=available_products, key="product_selection",
     placeholder="Select products to display",
     help="EUGAS products are consolidated to TTF, THE, PEG, NBP, or ZTP.",
 )
-
 if not selected_products:
     st.warning("No products are selected. Select at least one product.")
     st.stop()
@@ -697,52 +651,60 @@ filtered = filtered_after_contracts.loc[
 
 
 # ============================================================
-# SEARCH FILTER
+# SEARCH FILTER AND DATA QUALITY
 # ============================================================
 
 if search:
     search_key = clean_text(search)
-    contract_match = clean_text_series(
-        filtered["MATCHED CONTRACT"]
-    ).str.contains(search_key, regex=False, na=False)
-    reference_match = clean_text_series(
-        filtered["CARGO#/TRADEID"]
-    ).str.contains(search_key, regex=False, na=False)
-    product_match = clean_text_series(
-        filtered["DISPLAY PRODUCT"]
-    ).str.contains(search_key, regex=False, na=False)
+    contract_match = clean_text_series(filtered["MATCHED CONTRACT"]).str.contains(search_key, regex=False, na=False)
+    reference_match = clean_text_series(filtered["CARGO#/TRADEID"]).str.contains(search_key, regex=False, na=False)
+    product_match = clean_text_series(filtered["DISPLAY PRODUCT"]).str.contains(search_key, regex=False, na=False)
     filtered = filtered.loc[contract_match | reference_match | product_match].copy()
-
-
-# ============================================================
-# DATA QUALITY
-# ============================================================
 
 unmatched_data = filtered_before_contracts.loc[filtered_before_contracts["MATCHED CONTRACT"].isna()].copy()
 unclassified_data = filtered_before_contracts.loc[
-    filtered_before_contracts["MATCHED CONTRACT"].notna()
-    & filtered_before_contracts["SECTION"].eq("Unclassified")
+    filtered_before_contracts["MATCHED CONTRACT"].notna() & filtered_before_contracts["SECTION"].eq("Unclassified")
 ].copy()
-
 matched = filtered.loc[
     filtered["MATCHED CONTRACT"].notna() & filtered["SECTION"].isin(section_order)
 ].copy()
-if matched.empty:
+
+# Use filtered source rows before excluding unclassified products, so AEC
+# is still visible even when it does not belong to an existing main section.
+tourmaline_breakdown = build_tourmaline_aec_breakdown(filtered, selected_year)
+if matched.empty and tourmaline_breakdown.empty:
     st.warning(f"No matched {selected_type_label} exposure records were found for the selected filters.")
     st.stop()
 
 
 # ============================================================
-# BUILD AND DISPLAY EXPOSURE TABLE
+# DISPLAY MAIN EXPOSURE AND SEPARATE TOURMALINE BREAKDOWN
 # ============================================================
 
-exposure_table, value_columns, subtotal_rows = build_exposure_table(matched, section_order, selected_year)
-st.subheader(f"{selected_type_label} Exposure: {selected_year} (IFRS Year basis)")
-display_table = exposure_table.copy()
-for column in value_columns:
-    display_table[column] = display_table[column].apply(format_number)
-styled_table = style_table(exposure_table, display_table, subtotal_rows, value_columns)
-st.dataframe(styled_table, use_container_width=True, height=750, hide_index=True)
+if not matched.empty:
+    exposure_table, value_columns, subtotal_rows = build_exposure_table(matched, section_order, selected_year)
+    st.subheader(f"{selected_type_label} Exposure: {selected_year} (IFRS Year basis)")
+    display_table = exposure_table.copy()
+    for column in value_columns:
+        display_table[column] = display_table[column].map(format_number)
+    styled_table = style_table(exposure_table, display_table, subtotal_rows, value_columns)
+    st.dataframe(styled_table, use_container_width=True, height=750, hide_index=True)
+else:
+    exposure_table = pd.DataFrame(columns=["Section", "Contract", "Product"])
+    value_columns = []
+    subtotal_rows = []
+    st.info("No rows in the main exposure sections for these filters. Tourmaline basis is shown separately below.")
+
+if not tourmaline_breakdown.empty:
+    st.subheader("Tourmaline AEC basis and implied gas legs (TBtu)")
+    st.caption(
+        "AEC = AECO minus Henry Hub. Parentheses indicate short exposure. "
+        "The implied legs are not additional trades and are not added to the main totals."
+    )
+    tourmaline_display = tourmaline_breakdown.copy()
+    for period in tourmaline_display.columns[1:]:
+        tourmaline_display[period] = tourmaline_display[period].map(format_number)
+    st.dataframe(tourmaline_display, use_container_width=True, hide_index=True)
 
 
 # ============================================================
@@ -754,9 +716,10 @@ if not unmatched_data.empty:
     st.warning(f"{unmatched_count:,} references could not be matched to the 'All cargo refs' worksheet.")
     with st.expander("View unmatched references"):
         st.dataframe(display_exposure_types(unmatched_data[UNMATCHED_COLUMNS]), use_container_width=True, hide_index=True)
+
 if not unclassified_data.empty:
     unclassified_count = unclassified_data["PRODUCT"].nunique()
-    st.warning(f"{unclassified_count:,} products could not be assigned to a section in the {selected_type_label} view.")
+    st.warning(f"{unclassified_count:,} products could not be assigned to a main section in the {selected_type_label} view.")
     with st.expander("View unclassified products"):
         st.dataframe(display_exposure_types(unclassified_data[UNCLASSIFIED_COLUMNS]), use_container_width=True, hide_index=True)
 
@@ -770,7 +733,6 @@ with pd.ExcelWriter(output, engine="xlsxwriter") as writer:
     exposure_table.to_excel(writer, sheet_name="Exposure", index=False)
     workbook = writer.book
     worksheet = writer.sheets["Exposure"]
-
     header_format = workbook.add_format({
         "bold": True, "font_color": "white", "bg_color": "#111827", "align": "center",
     })
@@ -782,7 +744,6 @@ with pd.ExcelWriter(output, engine="xlsxwriter") as writer:
         "bold": True, "font_color": "white", "bg_color": "#1F2937",
         "num_format": '#,##0.00;#,##0.00',
     })
-
     for column_number, column_name in enumerate(exposure_table.columns):
         worksheet.write(0, column_number, column_name, header_format)
     worksheet.set_column(0, 0, 14)
@@ -799,40 +760,27 @@ with pd.ExcelWriter(output, engine="xlsxwriter") as writer:
                 worksheet.write(excel_row, column_number, value, subtotal_text_format)
             else:
                 worksheet.write_number(excel_row, column_number, float(value), subtotal_number_format)
-
     worksheet.freeze_panes(1, 3)
 
-    if not year_mismatches.empty:
-        display_exposure_types(
-            year_mismatches[YEAR_MISMATCH_COLUMNS]
-        ).to_excel(
-            writer,
-            sheet_name="Year Mismatches",
-            index=False,
-        )
+    if not tourmaline_breakdown.empty:
+        sheet_name = "Tourmaline AEC Legs"
+        tourmaline_breakdown.to_excel(writer, sheet_name=sheet_name, index=False)
+        leg_sheet = writer.sheets[sheet_name]
+        for column_number, column_name in enumerate(tourmaline_breakdown.columns):
+            leg_sheet.write(0, column_number, column_name, header_format)
+        leg_sheet.set_column(0, 0, 24)
+        leg_number_format = workbook.add_format({"num_format": '#,##0.00;(#,##0.00)'})
+        leg_sheet.set_column(1, len(tourmaline_breakdown.columns) - 1, 13, leg_number_format)
+        leg_sheet.freeze_panes(1, 1)
 
-    if not unmatched_data.empty:
-        display_exposure_types(
-            unmatched_data[UNMATCHED_COLUMNS]
-        ).to_excel(
-            writer,
-            sheet_name="Unmatched References",
-            index=False,
-        )
+    for diagnostic, columns, sheet_name in [
+        (year_mismatches, YEAR_MISMATCH_COLUMNS, "Year Mismatches"),
+        (unmatched_data, UNMATCHED_COLUMNS, "Unmatched References"),
+        (unclassified_data, UNCLASSIFIED_COLUMNS, "Unclassified Products"),
+    ]:
+        if not diagnostic.empty:
+            display_exposure_types(diagnostic[columns]).to_excel(writer, sheet_name=sheet_name, index=False)
 
-    if not unclassified_data.empty:
-        display_exposure_types(
-            unclassified_data[UNCLASSIFIED_COLUMNS]
-        ).to_excel(
-            writer,
-            sheet_name="Unclassified Products",
-            index=False,
-        )
-
-
-# ============================================================
-# DOWNLOAD BUTTON
-# ============================================================
 
 download_year = "All_Years" if selected_year == "All Years" else str(selected_year)
 st.download_button(
