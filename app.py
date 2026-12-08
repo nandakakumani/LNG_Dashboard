@@ -247,7 +247,8 @@ def classify_products(product_series, exposure_type):
             | product_keys.str.startswith("HH ")
             | product_keys.str.startswith("HH_")
         )
-        section.loc[hh_mask] = "HH"
+        aeco_mask = product_keys.str.contains(r"(?<![A-Z0-9])AECO(?![A-Z0-9])", regex=True)
+        section.loc[hh_mask | aeco_mask] = "USGAS"
         oil_mask = product_keys.str.contains(
             r"\bBFL\b|\bJCC\b|DATED BRENT|BRENT FUTURES|\bBRENT\b|\bDUBAI\b|\bDFL\b",
             regex=True,
@@ -260,7 +261,7 @@ def classify_products(product_series, exposure_type):
         section.loc[eugas_mask] = "EUGAS"
         jkm_mask = product_keys.str.contains(r"\bJKM\b", regex=True, na=False)
         section.loc[jkm_mask] = "JKM"
-        section_order = ["HH", "Oil", "EUGAS", "JKM"]
+        section_order = ["USGAS", "Oil", "EUGAS", "JKM"]
 
     return section, section_order
 
@@ -343,13 +344,18 @@ def build_exposure_table(filtered_data, section_order, selected_year):
     return output, value_columns, subtotal_row_indexes
 
 
-def build_tourmaline_aec_breakdown(filtered_rows, selected_year):
-    """Split the signed AEC basis into implied AECO and Henry Hub volumes."""
+def tourmaline_aec_mask(filtered_rows):
+    """Identify the Tourmaline basis without matching outright AECO."""
     contract = clean_text_series(filtered_rows["MATCHED CONTRACT"])
     product = clean_text_series(filtered_rows["PRODUCT"])
     is_tourmaline = contract.str.contains(r"(?<![A-Z0-9])TOURMALINE(?![A-Z0-9])", regex=True)
     is_aec = product.str.contains(r"(?<![A-Z0-9])AEC(?![A-Z0-9])", regex=True)
-    basis_rows = filtered_rows.loc[is_tourmaline & is_aec].copy()
+    return is_tourmaline & is_aec
+
+
+def build_tourmaline_aec_breakdown(filtered_rows, selected_year):
+    """Split the signed AEC basis into implied AECO and Henry Hub volumes."""
+    basis_rows = filtered_rows.loc[tourmaline_aec_mask(filtered_rows)].copy()
     if basis_rows.empty:
         return pd.DataFrame()
 
@@ -663,14 +669,30 @@ if search:
 
 unmatched_data = filtered_before_contracts.loc[filtered_before_contracts["MATCHED CONTRACT"].isna()].copy()
 unclassified_data = filtered_before_contracts.loc[
-    filtered_before_contracts["MATCHED CONTRACT"].notna() & filtered_before_contracts["SECTION"].eq("Unclassified")
-].copy()
-matched = filtered.loc[
-    filtered["MATCHED CONTRACT"].notna() & filtered["SECTION"].isin(section_order)
+    filtered_before_contracts["MATCHED CONTRACT"].notna()
+    & filtered_before_contracts["SECTION"].eq("Unclassified")
+    & ~tourmaline_aec_mask(filtered_before_contracts)
 ].copy()
 
-# Use filtered source rows before excluding unclassified products, so AEC
-# is still visible even when it does not belong to an existing main section.
+basis_mask = tourmaline_aec_mask(filtered)
+matched = filtered.loc[
+    ~basis_mask & filtered["MATCHED CONTRACT"].notna() & filtered["SECTION"].isin(section_order)
+].copy()
+
+# Put the two implied legs in USGAS, but never add the booked AEC basis
+# again. Keep the labels distinct from outright gas trades.
+if basis_mask.any():
+    basis_rows = filtered.loc[basis_mask].copy()
+    aeco_leg = basis_rows.assign(SECTION="USGAS", **{"DISPLAY PRODUCT": "AECO (AEC leg)"})
+    hh_leg = basis_rows.assign(
+        SECTION="USGAS",
+        VOLUME_TBTU=-basis_rows["VOLUME_TBTU"],
+        **{"DISPLAY PRODUCT": "HH (AEC leg)"},
+    )
+    matched = pd.concat([matched, aeco_leg, hh_leg], ignore_index=True)
+    if "USGAS" not in section_order:
+        section_order = [*section_order, "USGAS"]
+
 tourmaline_breakdown = build_tourmaline_aec_breakdown(filtered, selected_year)
 if matched.empty and tourmaline_breakdown.empty:
     st.warning(f"No matched {selected_type_label} exposure records were found for the selected filters.")
@@ -699,7 +721,8 @@ if not tourmaline_breakdown.empty:
     st.subheader("Tourmaline AEC basis and implied gas legs (TBtu)")
     st.caption(
         "AEC = AECO minus Henry Hub. Parentheses indicate short exposure. "
-        "The implied legs are not additional trades and are not added to the main totals."
+        "The two implied legs appear in USGAS and offset in its volume subtotal. "
+        "The booked AEC basis is shown here for reference and is not added again."
     )
     tourmaline_display = tourmaline_breakdown.copy()
     for period in tourmaline_display.columns[1:]:
