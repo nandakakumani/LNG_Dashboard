@@ -54,6 +54,9 @@ REGAS_CONTRACTS = {
     "Hanseatic": {"HANSEATIC", "HANSEATIC REGAS", "REGAS HANSEATIC"},
 }
 
+MIN_IFRS_YEAR = 2028
+PROSPECTIVE_COLUMN_INDEX = 14  # Excel column O, zero-based.
+
 REQUIRED_COLUMNS = [
     "FIRM",
     "TYPE",
@@ -133,8 +136,16 @@ def read_workbook(file_bytes):
         sheet_name="TRADESNEW",
         header=6,
         engine="openpyxl",
-        usecols=REQUIRED_COLUMNS,
     )
+    if trades.shape[1] <= PROSPECTIVE_COLUMN_INDEX:
+        raise ValueError("TRADESNEW does not contain column O for Prospective status.")
+
+    # Capture the Excel column by position before selecting dashboard columns.
+    prospective_status = trades.iloc[:, PROSPECTIVE_COLUMN_INDEX].copy()
+    trades.columns = [str(column).strip() for column in trades.columns]
+    trades = trades.loc[:, trades.columns.isin(REQUIRED_COLUMNS)].copy()
+    trades["IS PROSPECTIVE"] = clean_text_series(prospective_status).eq("PROSPECTIVE")
+
     cargo_refs = pd.read_excel(
         BytesIO(file_bytes),
         sheet_name="All cargo refs",
@@ -414,6 +425,9 @@ if not reference_dictionary:
 with st.spinner("Cleaning data and matching references..."):
     data = prepare_data(trades, reference_dictionary)
 
+# Apply the cutoff to IFRS allocation, not to the physical exposure date.
+data = data.loc[data["IFRS YEAR"].ge(MIN_IFRS_YEAR)].copy()
+
 
 # ============================================================
 # MAIN CONTROLS
@@ -442,6 +456,12 @@ with control2:
         "Include regas (Dunkerque, Mukran, Hanseatic)",
         value=False, key="include_regas",
     )
+    include_prospective = st.toggle(
+        "Include prospective",
+        value=False,
+        key="include_prospective",
+        help="Include rows marked Prospective in column O of TRADESNEW.",
+    )
 search = st.text_input("Search contract, reference or product", placeholder="Enter search text")
 
 
@@ -449,7 +469,12 @@ search = st.text_input("Search contract, reference or product", placeholder="Ent
 # YEAR MISMATCH CHECK
 # ============================================================
 
-year_mismatches = data.loc[data["YEAR MISMATCH"]].copy()
+# The diagnostic remains across types and years in scope, but does not
+# export prospective rows when the prospective toggle is off.
+mismatch_mask = data["YEAR MISMATCH"]
+if not include_prospective:
+    mismatch_mask = mismatch_mask & ~data["IS PROSPECTIVE"]
+year_mismatches = data.loc[mismatch_mask].copy()
 if not year_mismatches.empty:
     mismatch_rows = len(year_mismatches)
     mismatch_references = year_mismatches["CARGO#/TRADEID"].nunique()
@@ -478,8 +503,13 @@ if selected_year != "All Years":
 
 
 # ============================================================
-# REGAS FILTER
+# PROSPECTIVE AND REGAS FILTERS
 # ============================================================
+
+if not include_prospective:
+    filtered_before_contracts = filtered_before_contracts.loc[
+        ~filtered_before_contracts["IS PROSPECTIVE"]
+    ].copy()
 
 regas_lookup = {
     clean_text(alias): terminal
