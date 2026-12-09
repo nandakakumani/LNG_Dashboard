@@ -118,7 +118,9 @@ def read_workbook(file_bytes):
     prospective_status = trades.iloc[:, PROSPECTIVE_COLUMN_INDEX].copy()
     trades.columns = [str(column).strip() for column in trades.columns]
     trades = trades.loc[:, trades.columns.isin(REQUIRED_COLUMNS)].copy()
-    trades["IS MTM"] = clean_text_series(mtm_status).eq("MTM")
+    trades["IS MTM"] = clean_text_series(mtm_status).str.contains(
+        r"(?<![A-Z0-9])MTM(?![A-Z0-9])", regex=True,
+    )
     trades["IS DNK INDEX"] = clean_text_series(cargo_index).eq("DNK")
     trades["IS PROSPECTIVE"] = clean_text_series(prospective_status).eq("PROSPECTIVE")
 
@@ -185,9 +187,21 @@ def prepare_data(trades, reference_dictionary):
     data["EXPOSURE DATE"] = pd.to_datetime(data["EXPOSURE DATE"], errors="coerce")
     data["IFRS YEAR"] = pd.to_numeric(data["IFRS YEAR"], errors="coerce")
 
+    data["MATCHED CONTRACT"] = match_contracts(data["CARGO#/TRADEID"], reference_dictionary)
+    # Recover only explicit Tourmaline MTM rows missing a reference-map entry.
+    raw_contract = clean_text_series(data["TRADESNEW CONTRACT"])
+    raw_tourmaline = raw_contract.str.contains(r"(?<![A-Z0-9])TOURMALINE(?![A-Z0-9])", regex=True)
+    raw_aec = clean_text_series(data["PRODUCT"]).str.contains(r"(?<![A-Z0-9])AEC(?![A-Z0-9])", regex=True)
+    recover = (
+        data["MATCHED CONTRACT"].isna() & raw_tourmaline & data["IS MTM"]
+        & ~raw_aec & data["TYPE"].ne("CARGO")
+    )
+    data.loc[recover, "MATCHED CONTRACT"] = "Tourmaline"
+    physical_aeco = tourmaline_physical_aeco_mask(data)
+
     # FIRM status is still read but not used as a filter.
     data = data.loc[
-        data["TYPE"].isin(EXPOSURE_LABELS)
+        (data["TYPE"].isin(EXPOSURE_LABELS) | physical_aeco)
         & data["VOLUME"].notna()
         & data["EXPOSURE DATE"].notna()
         & data["IFRS YEAR"].notna()
@@ -197,7 +211,6 @@ def prepare_data(trades, reference_dictionary):
     data["EXPOSURE DATE YEAR"] = data["EXPOSURE DATE"].dt.year.astype(int)
     data["YEAR MISMATCH"] = data["EXPOSURE DATE YEAR"].ne(data["IFRS YEAR"])
     data["VOLUME_TBTU"] = data["VOLUME"] / 1_000_000
-    data["MATCHED CONTRACT"] = match_contracts(data["CARGO#/TRADEID"], reference_dictionary)
     return data
 
 
@@ -268,8 +281,13 @@ def tourmaline_aec_mask(rows):
 def tourmaline_physical_aeco_mask(rows):
     # MTM is the physical AECO marker for Tourmaline, not a global rule.
     # An explicit AEC product remains the basis even if D also says MTM.
+    product = clean_text_series(rows["PRODUCT"])
+    explicit_physical = (
+        rows["TYPE"].eq("PHYSICAL")
+        & product.isin({"AECO", "AECO PHYSICAL", "PHYSICAL AECO"})
+    )
     return (
-        tourmaline_contract_mask(rows) & rows["IS MTM"]
+        tourmaline_contract_mask(rows) & (rows["IS MTM"] | explicit_physical)
         & rows["TYPE"].ne("CARGO") & ~tourmaline_aec_mask(rows)
     )
 
