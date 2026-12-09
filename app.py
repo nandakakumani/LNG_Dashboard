@@ -37,6 +37,8 @@ if uploaded_file is None:
 # ============================================================
 
 MIN_IFRS_YEAR = 2028
+MTM_COLUMN_INDEX = 3  # Excel column D, zero-based.
+DNK_COLUMN_INDEX = 7  # Excel column H, zero-based.
 PROSPECTIVE_COLUMN_INDEX = 14  # Excel column O, zero-based.
 
 EXPOSURE_LABELS = {
@@ -53,45 +55,20 @@ REGAS_CONTRACTS = {
 }
 
 REQUIRED_COLUMNS = [
-    "FIRM",
-    "TYPE",
-    "CONTRACT",
-    "CARGO#/TRADEID",
-    "PRODUCT",
-    "VOLUME",
-    "EXPOSURE DATE",
-    "IFRS YEAR",
+    "FIRM", "TYPE", "CONTRACT", "CARGO#/TRADEID", "PRODUCT", "VOLUME",
+    "EXPOSURE DATE", "IFRS YEAR",
 ]
 YEAR_MISMATCH_COLUMNS = [
-    "CARGO#/TRADEID",
-    "TRADESNEW CONTRACT",
-    "MATCHED CONTRACT",
-    "TYPE",
-    "PRODUCT",
-    "EXPOSURE DATE",
-    "EXPOSURE DATE YEAR",
-    "IFRS YEAR",
-    "VOLUME_TBTU",
+    "CARGO#/TRADEID", "TRADESNEW CONTRACT", "MATCHED CONTRACT", "TYPE",
+    "PRODUCT", "EXPOSURE DATE", "EXPOSURE DATE YEAR", "IFRS YEAR", "VOLUME_TBTU",
 ]
 UNMATCHED_COLUMNS = [
-    "CARGO#/TRADEID",
-    "TRADESNEW CONTRACT",
-    "TYPE",
-    "PRODUCT",
-    "EXPOSURE DATE",
-    "EXPOSURE DATE YEAR",
-    "IFRS YEAR",
-    "VOLUME_TBTU",
+    "CARGO#/TRADEID", "TRADESNEW CONTRACT", "TYPE", "PRODUCT", "EXPOSURE DATE",
+    "EXPOSURE DATE YEAR", "IFRS YEAR", "VOLUME_TBTU",
 ]
 UNCLASSIFIED_COLUMNS = [
-    "PRODUCT",
-    "CARGO#/TRADEID",
-    "MATCHED CONTRACT",
-    "TYPE",
-    "IFRS YEAR",
-    "EXPOSURE DATE",
-    "EXPOSURE DATE YEAR",
-    "VOLUME_TBTU",
+    "PRODUCT", "CARGO#/TRADEID", "MATCHED CONTRACT", "TYPE", "IFRS YEAR",
+    "EXPOSURE DATE", "EXPOSURE DATE YEAR", "VOLUME_TBTU",
 ]
 
 
@@ -131,24 +108,22 @@ def clean_text(value):
 @st.cache_data(show_spinner=False)
 def read_workbook(file_bytes):
     trades = pd.read_excel(
-        BytesIO(file_bytes),
-        sheet_name="TRADESNEW",
-        header=6,
-        engine="openpyxl",
+        BytesIO(file_bytes), sheet_name="TRADESNEW", header=6, engine="openpyxl",
     )
     if trades.shape[1] <= PROSPECTIVE_COLUMN_INDEX:
         raise ValueError("TRADESNEW does not contain column O for Prospective status.")
 
+    mtm_status = trades.iloc[:, MTM_COLUMN_INDEX].copy()
+    cargo_index = trades.iloc[:, DNK_COLUMN_INDEX].copy()
     prospective_status = trades.iloc[:, PROSPECTIVE_COLUMN_INDEX].copy()
     trades.columns = [str(column).strip() for column in trades.columns]
     trades = trades.loc[:, trades.columns.isin(REQUIRED_COLUMNS)].copy()
+    trades["IS MTM"] = clean_text_series(mtm_status).eq("MTM")
+    trades["IS DNK INDEX"] = clean_text_series(cargo_index).eq("DNK")
     trades["IS PROSPECTIVE"] = clean_text_series(prospective_status).eq("PROSPECTIVE")
 
     cargo_refs = pd.read_excel(
-        BytesIO(file_bytes),
-        sheet_name="All cargo refs",
-        header=None,
-        engine="openpyxl",
+        BytesIO(file_bytes), sheet_name="All cargo refs", header=None, engine="openpyxl",
     )
     return trades, cargo_refs
 
@@ -251,8 +226,7 @@ def classify_products(product_series, exposure_type):
         section.loc[hh_mask | aeco_mask] = "USGAS"
         oil_mask = product_keys.str.contains(
             r"\bBFL\b|\bJCC\b|DATED BRENT|BRENT FUTURES|\bBRENT\b|\bDUBAI\b|\bDFL\b",
-            regex=True,
-            na=False,
+            regex=True, na=False,
         )
         section.loc[oil_mask] = "Oil"
         eugas_mask = product_keys.str.contains(
@@ -262,7 +236,6 @@ def classify_products(product_series, exposure_type):
         jkm_mask = product_keys.str.contains(r"\bJKM\b", regex=True, na=False)
         section.loc[jkm_mask] = "JKM"
         section_order = ["USGAS", "Oil", "EUGAS", "JKM"]
-
     return section, section_order
 
 
@@ -279,6 +252,28 @@ def normalise_display_products(product_series, section_series):
     return display_product
 
 
+def tourmaline_contract_mask(rows):
+    return clean_text_series(rows["MATCHED CONTRACT"]).str.contains(
+        r"(?<![A-Z0-9])TOURMALINE(?![A-Z0-9])", regex=True,
+    )
+
+
+def tourmaline_aec_mask(rows):
+    is_aec = clean_text_series(rows["PRODUCT"]).str.contains(
+        r"(?<![A-Z0-9])AEC(?![A-Z0-9])", regex=True,
+    )
+    return tourmaline_contract_mask(rows) & is_aec
+
+
+def tourmaline_physical_aeco_mask(rows):
+    # MTM is the physical AECO marker for Tourmaline, not a global rule.
+    # An explicit AEC product remains the basis even if D also says MTM.
+    return (
+        tourmaline_contract_mask(rows) & rows["IS MTM"]
+        & rows["TYPE"].ne("CARGO") & ~tourmaline_aec_mask(rows)
+    )
+
+
 # ============================================================
 # NUMBER FORMATTING AND EXPOSURE TABLE
 # ============================================================
@@ -292,7 +287,7 @@ def format_number(value):
     return f"{value:,.2f}"
 
 
-def build_exposure_table(filtered_data, section_order, selected_year):
+def build_exposure_table(filtered_data, section_order, selected_year, selected_type):
     """Use IFRS years for allocation and actual exposure months for drill-down."""
     table_data = filtered_data.copy()
     if selected_year == "All Years":
@@ -315,6 +310,12 @@ def build_exposure_table(filtered_data, section_order, selected_year):
         fill_value=0,
     )
     detail = detail.reindex(columns=source_columns, fill_value=0).reset_index()
+    detail = detail.loc[detail["SECTION"].isin(section_order)]
+    show_side_totals = selected_type in {"CARGO", "PHYSICAL"}
+    contract_totals = {}
+    if show_side_totals and source_columns:
+        contract_totals = detail.groupby("MATCHED CONTRACT")[source_columns].sum().sum(axis=1).to_dict()
+    seen_contracts = set()
     output_rows = []
     subtotal_row_indexes = []
 
@@ -324,52 +325,65 @@ def build_exposure_table(filtered_data, section_order, selected_year):
             continue
         section_data = section_data.sort_values(by=["MATCHED CONTRACT", "DISPLAY PRODUCT"])
         for _, row in section_data.iterrows():
+            contract = row["MATCHED CONTRACT"]
             output_row = {
                 "Section": section_name,
-                "Contract": row["MATCHED CONTRACT"],
+                "Contract": contract,
                 "Product": row["DISPLAY PRODUCT"],
             }
             for source_column in source_columns:
                 output_row[display_column_map[source_column]] = row[source_column]
+            if show_side_totals:
+                output_row["Row Total"] = sum(row[column] for column in source_columns)
+                if contract not in seen_contracts:
+                    output_row["Contract Total"] = contract_totals.get(contract, 0)
+                    seen_contracts.add(contract)
             output_rows.append(output_row)
 
         subtotal_row = {"Section": section_name, "Contract": f"{section_name} TOTAL", "Product": ""}
         for source_column in source_columns:
             subtotal_row[display_column_map[source_column]] = section_data[source_column].sum()
+        if show_side_totals:
+            subtotal_row["Row Total"] = section_data[source_columns].sum().sum()
         subtotal_row_indexes.append(len(output_rows))
         output_rows.append(subtotal_row)
 
+    # Use detail only: summing the rendered rows would count subtotals twice.
+    if selected_type == "CARGO" and not detail.empty:
+        grand_total = {"Section": "", "Contract": "ALL LNG TOTAL", "Product": ""}
+        for source_column in source_columns:
+            grand_total[display_column_map[source_column]] = detail[source_column].sum()
+        grand_total["Row Total"] = detail[source_columns].sum().sum()
+        subtotal_row_indexes.append(len(output_rows))
+        output_rows.append(grand_total)
+
     value_columns = [display_column_map[column] for column in source_columns]
+    if show_side_totals:
+        value_columns += ["Row Total", "Contract Total"]
     output = pd.DataFrame(output_rows, columns=["Section", "Contract", "Product"] + value_columns)
     return output, value_columns, subtotal_row_indexes
 
 
-def tourmaline_aec_mask(filtered_rows):
-    """Identify the Tourmaline basis without matching outright AECO."""
-    contract = clean_text_series(filtered_rows["MATCHED CONTRACT"])
-    product = clean_text_series(filtered_rows["PRODUCT"])
-    is_tourmaline = contract.str.contains(r"(?<![A-Z0-9])TOURMALINE(?![A-Z0-9])", regex=True)
-    is_aec = product.str.contains(r"(?<![A-Z0-9])AEC(?![A-Z0-9])", regex=True)
-    return is_tourmaline & is_aec
-
-
 def build_tourmaline_aec_breakdown(filtered_rows, selected_year):
-    """Split the signed AEC basis into implied AECO and Henry Hub volumes."""
+    """Keep the physical trade, booked basis and financial legs distinct."""
     basis_rows = filtered_rows.loc[tourmaline_aec_mask(filtered_rows)].copy()
-    if basis_rows.empty:
+    physical_rows = filtered_rows.loc[tourmaline_physical_aeco_mask(filtered_rows)].copy()
+    if basis_rows.empty and physical_rows.empty:
         return pd.DataFrame()
 
-    if selected_year == "All Years":
-        periods = basis_rows["IFRS YEAR"]
-    else:
-        periods = basis_rows["EXPOSURE DATE"].dt.to_period("M")
-    basis = basis_rows.groupby(periods)["VOLUME_TBTU"].sum().sort_index()
+    def aggregate(rows):
+        periods = rows["IFRS YEAR"] if selected_year == "All Years" else rows["EXPOSURE DATE"].dt.to_period("M")
+        return rows.groupby(periods)["VOLUME_TBTU"].sum()
+
+    basis = aggregate(basis_rows)
+    physical = aggregate(physical_rows)
     breakdown = pd.DataFrame({
-        "Exposure": ["AEC basis (booked)", "AECO gas (implied)", "HH gas (implied)"],
+        "Exposure": ["AECO Physical (MTM)", "AEC basis (booked)", "AECO Financial (AEC leg)", "HH Financial (AEC leg)"],
     })
-    for period, volume in basis.items():
+    for period in sorted(set(basis.index) | set(physical.index)):
         label = str(period) if selected_year == "All Years" else period.strftime("%b-%y")
-        breakdown[label] = [volume, volume, -volume]
+        volume = basis.get(period, 0)
+        breakdown[label] = [physical.get(period, 0), volume, volume, -volume]
     return breakdown
 
 
@@ -539,6 +553,15 @@ filtered_before_contracts["DISPLAY PRODUCT"] = normalise_display_products(
     filtered_before_contracts["PRODUCT"], filtered_before_contracts["SECTION"],
 )
 
+if selected_type == "CARGO":
+    dnk_mask = filtered_before_contracts["IS DNK INDEX"]
+    filtered_before_contracts.loc[dnk_mask, "SECTION"] = "NWE"
+    filtered_before_contracts.loc[dnk_mask, "DISPLAY PRODUCT"] = "DNK"
+else:
+    aeco_physical_mask = tourmaline_physical_aeco_mask(filtered_before_contracts)
+    filtered_before_contracts.loc[aeco_physical_mask, "SECTION"] = "USGAS"
+    filtered_before_contracts.loc[aeco_physical_mask, "DISPLAY PRODUCT"] = "AECO Physical"
+
 
 # ============================================================
 # CONTRACT OPTIONS AND SESSION STATE
@@ -679,15 +702,14 @@ matched = filtered.loc[
     ~basis_mask & filtered["MATCHED CONTRACT"].notna() & filtered["SECTION"].isin(section_order)
 ].copy()
 
-# Put the two implied legs in USGAS, but never add the booked AEC basis
-# again. Keep the labels distinct from outright gas trades.
+# Put the implied legs in USGAS without adding the booked AEC basis again.
 if basis_mask.any():
     basis_rows = filtered.loc[basis_mask].copy()
-    aeco_leg = basis_rows.assign(SECTION="USGAS", **{"DISPLAY PRODUCT": "AECO (AEC leg)"})
+    aeco_leg = basis_rows.assign(SECTION="USGAS", **{"DISPLAY PRODUCT": "AECO Financial (AEC leg)"})
     hh_leg = basis_rows.assign(
         SECTION="USGAS",
         VOLUME_TBTU=-basis_rows["VOLUME_TBTU"],
-        **{"DISPLAY PRODUCT": "HH (AEC leg)"},
+        **{"DISPLAY PRODUCT": "HH Financial (AEC leg)"},
     )
     matched = pd.concat([matched, aeco_leg, hh_leg], ignore_index=True)
     if "USGAS" not in section_order:
@@ -704,25 +726,31 @@ if matched.empty and tourmaline_breakdown.empty:
 # ============================================================
 
 if not matched.empty:
-    exposure_table, value_columns, subtotal_rows = build_exposure_table(matched, section_order, selected_year)
+    exposure_table, value_columns, subtotal_rows = build_exposure_table(
+        matched, section_order, selected_year, selected_type,
+    )
     st.subheader(f"{selected_type_label} Exposure: {selected_year} (IFRS Year basis)")
+    if selected_type in {"CARGO", "PHYSICAL"}:
+        st.caption("Contract Total is shown once per contract and sums its visible rows across all displayed periods and sections.")
     display_table = exposure_table.copy()
     for column in value_columns:
         display_table[column] = display_table[column].map(format_number)
+    if "Contract Total" in value_columns:
+        display_table.loc[exposure_table["Contract Total"].isna(), "Contract Total"] = ""
     styled_table = style_table(exposure_table, display_table, subtotal_rows, value_columns)
     st.dataframe(styled_table, use_container_width=True, height=750, hide_index=True)
 else:
     exposure_table = pd.DataFrame(columns=["Section", "Contract", "Product"])
     value_columns = []
     subtotal_rows = []
-    st.info("No rows in the main exposure sections for these filters. Tourmaline basis is shown separately below.")
+    st.info("No rows in the main exposure sections for these filters. Tourmaline is shown separately below.")
 
 if not tourmaline_breakdown.empty:
-    st.subheader("Tourmaline AEC basis and implied gas legs (TBtu)")
+    st.subheader("Tourmaline physical AECO and financial AEC legs (TBtu)")
     st.caption(
-        "AEC = AECO minus Henry Hub. Parentheses indicate short exposure. "
-        "The two implied legs appear in USGAS and offset in its volume subtotal. "
-        "The booked AEC basis is shown here for reference and is not added again."
+        "AECO Physical is the signed MTM trade. AEC = AECO Financial minus Henry Hub. "
+        "Parentheses indicate short exposure. The booked AEC basis is shown for reference "
+        "and is not added again to the USGAS subtotal. This breakdown follows the current filters."
     )
     tourmaline_display = tourmaline_breakdown.copy()
     for period in tourmaline_display.columns[1:]:
@@ -756,24 +784,26 @@ with pd.ExcelWriter(output, engine="xlsxwriter") as writer:
     exposure_table.to_excel(writer, sheet_name="Exposure", index=False)
     workbook = writer.book
     worksheet = writer.sheets["Exposure"]
+
     header_format = workbook.add_format({
         "bold": True, "font_color": "white", "bg_color": "#111827", "align": "center",
     })
-    number_format = workbook.add_format({"num_format": '#,##0.00;#,##0.00'})
+    number_format = workbook.add_format({"num_format": '#,##0.00;(#,##0.00)'})
     subtotal_text_format = workbook.add_format({
         "bold": True, "font_color": "white", "bg_color": "#1F2937",
     })
     subtotal_number_format = workbook.add_format({
         "bold": True, "font_color": "white", "bg_color": "#1F2937",
-        "num_format": '#,##0.00;#,##0.00',
+        "num_format": '#,##0.00;(#,##0.00)',
     })
+
     for column_number, column_name in enumerate(exposure_table.columns):
         worksheet.write(0, column_number, column_name, header_format)
     worksheet.set_column(0, 0, 14)
     worksheet.set_column(1, 1, 30)
-    worksheet.set_column(2, 2, 18)
+    worksheet.set_column(2, 2, 26)
     if value_columns:
-        worksheet.set_column(3, 3 + len(value_columns) - 1, 13, number_format)
+        worksheet.set_column(3, 3 + len(value_columns) - 1, 15, number_format)
 
     for subtotal_index in subtotal_rows:
         excel_row = subtotal_index + 1
@@ -781,6 +811,8 @@ with pd.ExcelWriter(output, engine="xlsxwriter") as writer:
             value = exposure_table.iloc[subtotal_index, column_number]
             if column_number < 3:
                 worksheet.write(excel_row, column_number, value, subtotal_text_format)
+            elif pd.isna(value):
+                worksheet.write_blank(excel_row, column_number, None, subtotal_number_format)
             else:
                 worksheet.write_number(excel_row, column_number, float(value), subtotal_number_format)
     worksheet.freeze_panes(1, 3)
@@ -791,9 +823,8 @@ with pd.ExcelWriter(output, engine="xlsxwriter") as writer:
         leg_sheet = writer.sheets[sheet_name]
         for column_number, column_name in enumerate(tourmaline_breakdown.columns):
             leg_sheet.write(0, column_number, column_name, header_format)
-        leg_sheet.set_column(0, 0, 24)
-        leg_number_format = workbook.add_format({"num_format": '#,##0.00;(#,##0.00)'})
-        leg_sheet.set_column(1, len(tourmaline_breakdown.columns) - 1, 13, leg_number_format)
+        leg_sheet.set_column(0, 0, 28)
+        leg_sheet.set_column(1, len(tourmaline_breakdown.columns) - 1, 13, number_format)
         leg_sheet.freeze_panes(1, 1)
 
     for diagnostic, columns, sheet_name in [
