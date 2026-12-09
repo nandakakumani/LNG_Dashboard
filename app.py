@@ -1215,13 +1215,13 @@ with pd.ExcelWriter(output, engine="xlsxwriter") as writer:
     header_format = workbook.add_format({
         "bold": True, "font_color": "white", "bg_color": "#173d37", "align": "center",
     })
-    number_format = workbook.add_format({"num_format": '#,##0.00;(#,##0.00)'})
+    number_format = workbook.add_format({"num_format": '#,##0.00;[Red](#,##0.00)'})
     subtotal_text_format = workbook.add_format({
         "bold": True, "font_color": "white", "bg_color": "#245848",
     })
     subtotal_number_format = workbook.add_format({
         "bold": True, "font_color": "white", "bg_color": "#245848",
-        "num_format": '#,##0.00;(#,##0.00)',
+        "num_format": '#,##0.00;[Red](#,##0.00)',
     })
 
     for column_number, column_name in enumerate(exposure_table.columns):
