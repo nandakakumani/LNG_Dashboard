@@ -382,6 +382,27 @@ st.markdown(
         background: #e8f1e8; border: 1px solid #d0e1d1; color: #173d37;
     }
     [data-testid="stFileUploaderDropzone"] small { color: #36594f; }
+    /* Selected contract/product chips use their own Streamlit styles. */
+    [data-testid="stMultiSelect"] [data-baseweb="tag"],
+    [data-testid="stMultiSelect"] [data-testid="stMultiSelectTag"] {
+        background-color: #235d45 !important;
+        color: #fff !important;
+        border-color: #235d45 !important;
+    }
+    [data-testid="stMultiSelect"] [data-baseweb="tag"] span,
+    [data-testid="stMultiSelect"] [data-testid="stMultiSelectTag"] span {
+        color: inherit !important;
+    }
+    [data-testid="stMultiSelect"] [data-baseweb="tag"]:hover,
+    [data-testid="stMultiSelect"] [data-testid="stMultiSelectTag"]:hover {
+        background-color: #174735 !important;
+    }
+    [data-testid="stButton"] button:hover,
+    [data-testid="stFileUploaderDropzone"] button:hover {
+        border-color: #3e752f;
+        color: #235d45;
+        background-color: #e8f1e8;
+    }
     [data-testid="stDownloadButton"] button {
         background: #235d45; color: #fff; border-color: #235d45;
     }
