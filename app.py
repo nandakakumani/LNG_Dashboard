@@ -1,3 +1,23 @@
+# Run this file directly with Python. The launcher passes the native
+# Streamlit theme option before the server starts, without a config file.
+if __name__ == "__main__":
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from streamlit.runtime.scriptrunner import get_script_run_ctx
+
+    if get_script_run_ctx(suppress_warning=True) is None:
+        command = [
+            sys.executable, "-m", "streamlit", "run", str(Path(__file__).resolve()),
+            "--theme.primaryColor=#235d45",
+        ]
+        try:
+            raise SystemExit(subprocess.call(command))
+        except KeyboardInterrupt:
+            raise SystemExit(130) from None
+
+
 import streamlit as st
 import pandas as pd
 
@@ -513,26 +533,29 @@ def clean_text(value):
 
 @st.cache_data(show_spinner=False)
 def read_workbook(file_bytes):
-    trades = pd.read_excel(
-        BytesIO(file_bytes), sheet_name="TRADESNEW", header=6, engine="openpyxl",
-    )
-    if trades.shape[1] <= PROSPECTIVE_COLUMN_INDEX:
-        raise ValueError("TRADESNEW does not contain column O for Prospective status.")
+    with pd.ExcelFile(BytesIO(file_bytes), engine="openpyxl") as workbook:
+        trades = workbook.parse(sheet_name="TRADESNEW", header=6)
+        if trades.shape[1] <= PROSPECTIVE_COLUMN_INDEX:
+            raise ValueError("TRADESNEW does not contain column O for Prospective status.")
+        # Read literal Excel column C, regardless of its header. Keep text
+        # such as "NA" as a value rather than treating it as an empty cell.
+        column_c = workbook.parse(
+            sheet_name="TRADESNEW", header=6, usecols="C", keep_default_na=False,
+        ).iloc[:, 0].reindex(trades.index)
+        cargo_refs = workbook.parse(sheet_name="All cargo refs", header=None)
 
     mtm_status = trades.iloc[:, MTM_COLUMN_INDEX].copy()
     cargo_index = trades.iloc[:, DNK_COLUMN_INDEX].copy()
     prospective_status = trades.iloc[:, PROSPECTIVE_COLUMN_INDEX].copy()
     trades.columns = [str(column).strip() for column in trades.columns]
     trades = trades.loc[:, trades.columns.isin(REQUIRED_COLUMNS)].copy()
+    trades["COLUMN C POPULATED"] = clean_text_series(column_c).ne("")
     trades["IS MTM"] = clean_text_series(mtm_status).str.contains(
         r"(?<![A-Z0-9])MTM(?![A-Z0-9])", regex=True,
     )
     trades["IS DNK INDEX"] = clean_text_series(cargo_index).eq("DNK")
     trades["IS PROSPECTIVE"] = clean_text_series(prospective_status).eq("PROSPECTIVE")
 
-    cargo_refs = pd.read_excel(
-        BytesIO(file_bytes), sheet_name="All cargo refs", header=None, engine="openpyxl",
-    )
     return trades, cargo_refs
 
 
@@ -608,6 +631,7 @@ def prepare_data(trades, reference_dictionary):
     # FIRM status is still read but not used as a filter.
     data = data.loc[
         (data["TYPE"].isin(EXPOSURE_LABELS) | physical_aeco)
+        & data["COLUMN C POPULATED"]
         & data["VOLUME"].notna()
         & data["EXPOSURE DATE"].notna()
         & data["IFRS YEAR"].notna()
