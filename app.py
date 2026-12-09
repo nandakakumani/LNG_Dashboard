@@ -312,10 +312,6 @@ def build_exposure_table(filtered_data, section_order, selected_year, selected_t
     detail = detail.reindex(columns=source_columns, fill_value=0).reset_index()
     detail = detail.loc[detail["SECTION"].isin(section_order)]
     show_side_totals = selected_type in {"CARGO", "PHYSICAL"}
-    contract_totals = {}
-    if show_side_totals and source_columns:
-        contract_totals = detail.groupby("MATCHED CONTRACT")[source_columns].sum().sum(axis=1).to_dict()
-    seen_contracts = set()
     output_rows = []
     subtotal_row_indexes = []
 
@@ -335,9 +331,6 @@ def build_exposure_table(filtered_data, section_order, selected_year, selected_t
                 output_row[display_column_map[source_column]] = row[source_column]
             if show_side_totals:
                 output_row["Row Total"] = sum(row[column] for column in source_columns)
-                if contract not in seen_contracts:
-                    output_row["Contract Total"] = contract_totals.get(contract, 0)
-                    seen_contracts.add(contract)
             output_rows.append(output_row)
 
         subtotal_row = {"Section": section_name, "Contract": f"{section_name} TOTAL", "Product": ""}
@@ -359,7 +352,7 @@ def build_exposure_table(filtered_data, section_order, selected_year, selected_t
 
     value_columns = [display_column_map[column] for column in source_columns]
     if show_side_totals:
-        value_columns += ["Row Total", "Contract Total"]
+        value_columns.append("Row Total")
     output = pd.DataFrame(output_rows, columns=["Section", "Contract", "Product"] + value_columns)
     return output, value_columns, subtotal_row_indexes
 
@@ -512,7 +505,9 @@ if not year_mismatches.empty:
 # FILTER BY TYPE, IFRS YEAR, PROSPECTIVE AND REGAS
 # ============================================================
 
-filtered_before_contracts = data.loc[data["TYPE"].eq(selected_type)].copy()
+# Route the physical AECO trade to Index without changing the source TYPE.
+view_type = data["TYPE"].mask(tourmaline_physical_aeco_mask(data), "PHYSICAL")
+filtered_before_contracts = data.loc[view_type.eq(selected_type)].copy()
 if selected_year != "All Years":
     filtered_before_contracts = filtered_before_contracts.loc[
         filtered_before_contracts["IFRS YEAR"].eq(int(selected_year))
@@ -722,7 +717,7 @@ if matched.empty and tourmaline_breakdown.empty:
 
 
 # ============================================================
-# DISPLAY MAIN EXPOSURE AND SEPARATE TOURMALINE BREAKDOWN
+# DISPLAY MAIN EXPOSURE
 # ============================================================
 
 if not matched.empty:
@@ -730,32 +725,16 @@ if not matched.empty:
         matched, section_order, selected_year, selected_type,
     )
     st.subheader(f"{selected_type_label} Exposure: {selected_year} (IFRS Year basis)")
-    if selected_type in {"CARGO", "PHYSICAL"}:
-        st.caption("Contract Total is shown once per contract and sums its visible rows across all displayed periods and sections.")
     display_table = exposure_table.copy()
     for column in value_columns:
         display_table[column] = display_table[column].map(format_number)
-    if "Contract Total" in value_columns:
-        display_table.loc[exposure_table["Contract Total"].isna(), "Contract Total"] = ""
     styled_table = style_table(exposure_table, display_table, subtotal_rows, value_columns)
     st.dataframe(styled_table, use_container_width=True, height=750, hide_index=True)
 else:
     exposure_table = pd.DataFrame(columns=["Section", "Contract", "Product"])
     value_columns = []
     subtotal_rows = []
-    st.info("No rows in the main exposure sections for these filters. Tourmaline is shown separately below.")
-
-if not tourmaline_breakdown.empty:
-    st.subheader("Tourmaline physical AECO and financial AEC legs (TBtu)")
-    st.caption(
-        "AECO Physical is the signed MTM trade. AEC = AECO Financial minus Henry Hub. "
-        "Parentheses indicate short exposure. The booked AEC basis is shown for reference "
-        "and is not added again to the USGAS subtotal. This breakdown follows the current filters."
-    )
-    tourmaline_display = tourmaline_breakdown.copy()
-    for period in tourmaline_display.columns[1:]:
-        tourmaline_display[period] = tourmaline_display[period].map(format_number)
-    st.dataframe(tourmaline_display, use_container_width=True, hide_index=True)
+    st.info("No rows in the main exposure sections for these filters.")
 
 
 # ============================================================
